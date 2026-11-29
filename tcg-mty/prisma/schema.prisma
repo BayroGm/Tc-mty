@@ -1,0 +1,347 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum Role {
+  BUYER
+  SELLER
+  STORE_STAFF
+  SUPER_ADMIN
+}
+
+enum Game {
+  MTG
+  POKEMON
+  YUGIOH
+  ONE_PIECE
+}
+
+enum Condition {
+  NM
+  LP
+  MP
+  HP
+}
+
+enum Finish {
+  NORMAL
+  FOIL
+}
+
+enum Language {
+  EN
+  ES
+  JP
+}
+
+enum PricingMode {
+  FIXED_MXN
+  INDEXED_USD
+}
+
+enum ListingStatus {
+  ACTIVE
+  SOLD
+  PAUSED
+}
+
+enum OrderStatus {
+  ESCROW_HELD
+  READY_FOR_PICKUP
+  COMPLETED
+  CANCELLED
+}
+
+enum OrderChannel {
+  ONLINE
+  IN_PERSON
+}
+
+enum ReleaseReason {
+  PICKUP_PIN
+  AUTO_EXPIRY
+  QR_CHECKOUT
+}
+
+enum TxType {
+  TOP_UP
+  ESCROW_HOLD
+  ESCROW_REFUND
+  SALE_PAYOUT
+  QR_PURCHASE
+  QR_SALE
+  PAYOUT_HOLD
+  PAYOUT_REVERSAL
+}
+
+enum QrCheckoutStatus {
+  OPEN
+  PAID
+  CANCELLED
+  EXPIRED
+}
+
+enum PayoutStatus {
+  REQUESTED
+  PAID
+  REJECTED
+}
+
+model SystemSettings {
+  id                   Int      @id @default(1)
+  usdToMxnRate         Float    @map("usd_to_mxn_rate")
+  escrowFeeBps         Int      @default(600) @map("escrow_fee_bps")
+  qrFeeBps             Int      @default(350) @map("qr_fee_bps")
+  depositDeadlineHours Int      @default(72) @map("deposit_deadline_hours")
+  pickupWindowHours    Int      @default(168) @map("pickup_window_hours")
+  qrCheckoutTtlMinutes Int      @default(30) @map("qr_checkout_ttl_minutes")
+  minPayoutCents       Int      @default(20000) @map("min_payout_cents")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  updatedById          String?  @map("updated_by_id")
+
+  @@map("system_settings")
+}
+
+model User {
+  id             String           @id @default(cuid())
+  name           String
+  handle         String           @unique
+  role           Role
+  tagline        String
+  avatarColor    String           @map("avatar_color")
+  phone          String?
+  notifyWhatsApp Boolean          @default(false) @map("notify_whatsapp")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  storeId        String?          @map("store_id")
+  store          Store?           @relation("StoreStaff", fields: [storeId], references: [id])
+  wallet         Wallet?
+  listings       Listing[]
+  purchases      Order[]          @relation("BuyerOrders")
+  sales          Order[]          @relation("SellerOrders")
+  qrSales        QrCheckout[]     @relation("QrSeller")
+  qrBuys         QrCheckout[]     @relation("QrBuyer")
+  payoutRequests PayoutRequest[]
+  notifications  Notification[]
+
+  @@map("users")
+}
+
+model Wallet {
+  id             String          @id @default(cuid())
+  userId         String          @unique @map("user_id")
+  user           User            @relation(fields: [userId], references: [id])
+  balanceCents   Int             @default(0) @map("balance_cents")
+  transactions   Transaction[]
+  payoutRequests PayoutRequest[]
+
+  @@map("wallets")
+}
+
+/// Append-only ledger. UPDATE and DELETE are blocked by SQLite triggers (see migration).
+model Transaction {
+  id                 String         @id @default(cuid())
+  walletId           String         @map("wallet_id")
+  wallet             Wallet         @relation(fields: [walletId], references: [id])
+  type               TxType
+  balanceBeforeCents Int            @map("balance_before_cents")
+  amountCents        Int            @map("amount_cents")
+  balanceAfterCents  Int            @map("balance_after_cents")
+  description        String
+  orderId            String?        @map("order_id")
+  order              Order?         @relation(fields: [orderId], references: [id])
+  qrCheckoutId       String?        @map("qr_checkout_id")
+  qrCheckout         QrCheckout?    @relation(fields: [qrCheckoutId], references: [id])
+  payoutRequestId    String?        @map("payout_request_id")
+  payoutRequest      PayoutRequest? @relation(fields: [payoutRequestId], references: [id])
+  createdAt          DateTime       @default(now()) @map("created_at")
+
+  @@index([walletId, createdAt])
+  @@map("transactions")
+}
+
+model PayoutRequest {
+  id              String        @id @default(cuid())
+  userId          String        @map("user_id")
+  user            User          @relation(fields: [userId], references: [id])
+  walletId        String        @map("wallet_id")
+  wallet          Wallet        @relation(fields: [walletId], references: [id])
+  amountCents     Int           @map("amount_cents")
+  clabe           String
+  bankName        String        @map("bank_name")
+  accountHolder   String        @map("account_holder")
+  status          PayoutStatus  @default(REQUESTED)
+  speiReference   String?       @map("spei_reference")
+  rejectionReason String?       @map("rejection_reason")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  processedAt     DateTime?     @map("processed_at")
+  transactions    Transaction[]
+
+  @@index([status])
+  @@map("payout_requests")
+}
+
+model Store {
+  id       String    @id @default(cuid())
+  slug     String    @unique
+  name     String
+  zone     String
+  address  String
+  hours    String
+  accent   String
+  staff    User[]    @relation("StoreStaff")
+  listings Listing[]
+  orders   Order[]
+
+  @@map("stores")
+}
+
+model CardCatalog {
+  id                   String    @id @default(cuid())
+  game                 Game
+  externalId           String    @map("external_id")
+  name                 String
+  setCode              String    @map("set_code")
+  setName              String    @map("set_name")
+  collectorNumber      String    @map("collector_number")
+  rarity               String
+  imageUrl             String    @map("image_url")
+  refPriceUsdCents     Int?      @map("ref_price_usd_cents")
+  refPriceFoilUsdCents Int?      @map("ref_price_foil_usd_cents")
+  metadata             Json
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+  listings             Listing[]
+
+  @@unique([game, externalId])
+  @@index([game, name])
+  @@map("cards_catalog")
+}
+
+model Listing {
+  id                 String          @id @default(cuid())
+  sellerId           String          @map("seller_id")
+  seller             User            @relation(fields: [sellerId], references: [id])
+  catalogId          String          @map("catalog_id")
+  catalog            CardCatalog     @relation(fields: [catalogId], references: [id])
+  language           Language
+  condition          Condition
+  finish             Finish
+  pricingMode        PricingMode     @default(FIXED_MXN) @map("pricing_mode")
+  indexPct           Int             @default(100) @map("index_pct")
+  priceCents         Int             @map("price_cents")
+  quantity           Int             @default(1)
+  status             ListingStatus   @default(ACTIVE)
+  notes              String?
+  preferredStoreId   String          @map("preferred_store_id")
+  preferredStore     Store           @relation(fields: [preferredStoreId], references: [id])
+  lockedByCheckoutId String?         @map("locked_by_checkout_id")
+  lockedByCheckout   QrCheckout?     @relation("ListingLock", fields: [lockedByCheckoutId], references: [id])
+  createdAt          DateTime        @default(now()) @map("created_at")
+  orders             Order[]
+  checkoutItems      QrCheckoutItem[]
+
+  @@index([status, createdAt])
+  @@map("listings")
+}
+
+model Order {
+  id            String         @id @default(cuid())
+  code          String         @unique
+  channel       OrderChannel   @default(ONLINE)
+  listingId     String         @map("listing_id")
+  listing       Listing        @relation(fields: [listingId], references: [id])
+  buyerId       String         @map("buyer_id")
+  buyer         User           @relation("BuyerOrders", fields: [buyerId], references: [id])
+  sellerId      String         @map("seller_id")
+  seller        User           @relation("SellerOrders", fields: [sellerId], references: [id])
+  storeId       String?        @map("store_id")
+  store         Store?         @relation(fields: [storeId], references: [id])
+  qrCheckoutId  String?        @map("qr_checkout_id")
+  qrCheckout    QrCheckout?    @relation(fields: [qrCheckoutId], references: [id])
+  amountCents   Int            @map("amount_cents")
+  feeRateBps    Int            @map("fee_rate_bps")
+  feeCents      Int            @map("fee_cents")
+  status        OrderStatus
+  releaseReason ReleaseReason? @map("release_reason")
+  cancelReason  String?        @map("cancel_reason")
+  depositCode   String?        @unique @map("deposit_code")
+  pickupCode    String?        @unique @map("pickup_code")
+  pickupPin     String?        @map("pickup_pin")
+  depositDueAt  DateTime?      @map("deposit_due_at")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  depositedAt   DateTime?      @map("deposited_at")
+  completedAt   DateTime?      @map("completed_at")
+  pickedUpAt    DateTime?      @map("picked_up_at")
+  transactions  Transaction[]
+
+  @@index([status])
+  @@map("orders")
+}
+
+model QrCheckout {
+  id             String           @id @default(cuid())
+  code           String           @unique
+  sellerId       String           @map("seller_id")
+  seller         User             @relation("QrSeller", fields: [sellerId], references: [id])
+  buyerId        String?          @map("buyer_id")
+  buyer          User?            @relation("QrBuyer", fields: [buyerId], references: [id])
+  status         QrCheckoutStatus @default(OPEN)
+  subtotalCents  Int              @map("subtotal_cents")
+  feeRateBps     Int              @map("fee_rate_bps")
+  feeCents       Int              @map("fee_cents")
+  expiresAt      DateTime         @map("expires_at")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  paidAt         DateTime?        @map("paid_at")
+  items          QrCheckoutItem[]
+  orders         Order[]
+  lockedListings Listing[]        @relation("ListingLock")
+  transactions   Transaction[]
+
+  @@index([status, expiresAt])
+  @@map("qr_checkouts")
+}
+
+model QrCheckoutItem {
+  id           String     @id @default(cuid())
+  qrCheckoutId String     @map("qr_checkout_id")
+  qrCheckout   QrCheckout @relation(fields: [qrCheckoutId], references: [id], onDelete: Cascade)
+  listingId    String     @map("listing_id")
+  listing      Listing    @relation(fields: [listingId], references: [id])
+  priceCents   Int        @map("price_cents")
+
+  @@map("qr_checkout_items")
+}
+
+model Notification {
+  id         String    @id @default(cuid())
+  userId     String    @map("user_id")
+  user       User      @relation(fields: [userId], references: [id])
+  event      String
+  title      String
+  body       String
+  href       String?
+  data       Json?
+  deliveries Json
+  readAt     DateTime? @map("read_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model CronRun {
+  id         String    @id @default(cuid())
+  job        String
+  trigger    String
+  startedAt  DateTime  @default(now()) @map("started_at")
+  finishedAt DateTime? @map("finished_at")
+  summary    Json?
+  error      String?
+
+  @@map("cron_runs")
+}

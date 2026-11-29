@@ -1,0 +1,164 @@
+import "server-only";
+import { db } from "@/lib/db";
+import { getSettings } from "@/lib/settings";
+import { postLedgerEntryForUser } from "@/lib/ledger";
+import { formatMXN } from "@/lib/config";
+import { notifications, type NotificationInput } from "@/lib/notifications";
+
+export type CleanupSummary = {
+  ranAt: string;
+  expiredOrders: string[];
+  autoReleasedOrders: string[];
+  expiredCheckouts: string[];
+  unlockedListings: number;
+  errors: string[];
+};
+
+const HOUR = 3600_000;
+
+/**
+ * Idempotent maintenance job:
+ *  1. Cancels ONLINE orders whose seller never deposited before deposit_due_at and refunds the buyer.
+ *  2. Releases escrow to the seller when a deposited card was not picked up within the pickup window.
+ *  3. Expires open QR checkouts and unlocks their listings.
+ */
+export async function runCleanup(trigger: "cron" | "admin", now = new Date()): Promise<CleanupSummary> {
+  const settings = await getSettings();
+  const run = await db.cronRun.create({ data: { job: "cleanup", trigger } });
+  const summary: CleanupSummary = { ranAt: now.toISOString(), expiredOrders: [], autoReleasedOrders: [], expiredCheckouts: [], unlockedListings: 0, errors: [] };
+  const outbox: NotificationInput[] = [];
+
+  try {
+    const depositCutoff = new Date(now.getTime() - settings.depositDeadlineHours * HOUR);
+    const staleOrders = await db.order.findMany({
+      where: {
+        channel: "ONLINE",
+        status: "ESCROW_HELD",
+        OR: [{ depositDueAt: { lte: now } }, { depositDueAt: null, createdAt: { lte: depositCutoff } }],
+      },
+      include: { listing: { include: { catalog: true } } },
+    });
+
+    for (const order of staleOrders) {
+      try {
+        const done = await db.$transaction(async (tx) => {
+          const claimed = await tx.order.updateMany({
+            where: { id: order.id, status: "ESCROW_HELD" },
+            data: { status: "CANCELLED", cancelReason: `Sin depósito en ${settings.depositDeadlineHours} h (expirado automáticamente)` },
+          });
+          if (claimed.count !== 1) return false;
+          await postLedgerEntryForUser(tx, order.buyerId, {
+            amountCents: order.amountCents,
+            type: "ESCROW_REFUND",
+            description: `Reembolso automático: ${order.listing.catalog.name} no fue depositada a tiempo`,
+            orderId: order.id,
+          });
+          await tx.listing.update({ where: { id: order.listingId }, data: { quantity: { increment: 1 }, status: "ACTIVE" } });
+          return true;
+        });
+        if (!done) continue;
+        summary.expiredOrders.push(order.code);
+        outbox.push(
+          {
+            userId: order.buyerId,
+            event: "ORDER_EXPIRED",
+            title: "Pedido expirado y reembolsado",
+            body: `${order.listing.catalog.name} no se depositó en tienda a tiempo. Te regresamos ${formatMXN(order.amountCents)} a tu Wallet.`,
+            href: `/pedidos/${order.id}`,
+            data: { orderCode: order.code },
+          },
+          {
+            userId: order.sellerId,
+            event: "ORDER_EXPIRED",
+            title: "Venta cancelada por falta de depósito",
+            body: `No depositaste ${order.listing.catalog.name} en ${settings.depositDeadlineHours} h. La publicación volvió a estar activa.`,
+            href: `/pedidos/${order.id}`,
+            data: { orderCode: order.code },
+          },
+        );
+      } catch (error) {
+        summary.errors.push(`${order.code}: ${error instanceof Error ? error.message : "error"}`);
+      }
+    }
+
+    const pickupCutoff = new Date(now.getTime() - settings.pickupWindowHours * HOUR);
+    const unclaimed = await db.order.findMany({
+      where: { channel: "ONLINE", status: "READY_FOR_PICKUP", depositedAt: { lte: pickupCutoff } },
+      include: { listing: { include: { catalog: true } }, store: true },
+    });
+
+    for (const order of unclaimed) {
+      try {
+        const done = await db.$transaction(async (tx) => {
+          const claimed = await tx.order.updateMany({
+            where: { id: order.id, status: "READY_FOR_PICKUP" },
+            data: { status: "COMPLETED", releaseReason: "AUTO_EXPIRY", completedAt: now },
+          });
+          if (claimed.count !== 1) return false;
+          await postLedgerEntryForUser(tx, order.sellerId, {
+            amountCents: order.amountCents - order.feeCents,
+            type: "SALE_PAYOUT",
+            description: `Escrow liberado automáticamente: ${order.listing.catalog.name} (−${order.feeRateBps / 100}% comisión)`,
+            orderId: order.id,
+          });
+          return true;
+        });
+        if (!done) continue;
+        summary.autoReleasedOrders.push(order.code);
+        outbox.push(
+          {
+            userId: order.sellerId,
+            event: "ESCROW_AUTO_RELEASED",
+            title: "Pago liberado",
+            body: `El comprador no recogió ${order.listing.catalog.name} en ${Math.round(settings.pickupWindowHours / 24)} días. Liberamos ${formatMXN(order.amountCents - order.feeCents)} a tu Wallet.`,
+            href: `/pedidos/${order.id}`,
+            data: { orderCode: order.code },
+          },
+          {
+            userId: order.buyerId,
+            event: "ESCROW_AUTO_RELEASED",
+            title: "Tu carta sigue en tienda",
+            body: `Venció el plazo de recolección de ${order.listing.catalog.name}. Puedes recogerla en ${order.store?.name ?? "la tienda"} con tu QR + PIN.`,
+            href: `/pedidos/${order.id}`,
+            data: { orderCode: order.code },
+          },
+        );
+      } catch (error) {
+        summary.errors.push(`${order.code}: ${error instanceof Error ? error.message : "error"}`);
+      }
+    }
+
+    const expiredCheckouts = await db.qrCheckout.findMany({ where: { status: "OPEN", expiresAt: { lte: now } } });
+    for (const checkout of expiredCheckouts) {
+      try {
+        const unlocked = await db.$transaction(async (tx) => {
+          const claimed = await tx.qrCheckout.updateMany({ where: { id: checkout.id, status: "OPEN" }, data: { status: "EXPIRED" } });
+          if (claimed.count !== 1) return -1;
+          const released = await tx.listing.updateMany({ where: { lockedByCheckoutId: checkout.id }, data: { lockedByCheckoutId: null } });
+          return released.count;
+        });
+        if (unlocked < 0) continue;
+        summary.expiredCheckouts.push(checkout.code);
+        summary.unlockedListings += unlocked;
+        outbox.push({
+          userId: checkout.sellerId,
+          event: "QR_CHECKOUT_EXPIRED",
+          title: "QR de mesa expirado",
+          body: `El QR ${checkout.code} expiró sin pago. Tus ${unlocked} cartas volvieron a estar disponibles.`,
+          href: `/carpeta/${checkout.code}`,
+          data: { checkoutCode: checkout.code },
+        });
+      } catch (error) {
+        summary.errors.push(`${checkout.code}: ${error instanceof Error ? error.message : "error"}`);
+      }
+    }
+
+    await notifications.notifyNow(outbox);
+    await db.cronRun.update({ where: { id: run.id }, data: { finishedAt: new Date(), summary } });
+    return summary;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "error";
+    await db.cronRun.update({ where: { id: run.id }, data: { finishedAt: new Date(), error: message, summary } });
+    throw error;
+  }
+}
