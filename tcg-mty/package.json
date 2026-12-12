@@ -9,13 +9,18 @@
     "lint": "eslint",
     "postinstall": "prisma generate",
     "db:setup": "prisma migrate dev && prisma generate && prisma db seed",
-    "db:reset": "prisma migrate reset --force"
+    "db:reset": "prisma migrate reset --force",
+    "db:deploy": "prisma migrate deploy && prisma db seed"
   },
   "dependencies": {
-    "@prisma/adapter-better-sqlite3": "^7.10.1",
+    "@auth/prisma-adapter": "^2.11.3",
+    "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "lucide-react": "^1.84.0",
+    "mercadopago": "^3.6.2",
     "next": "16.4.6",
+    "next-auth": "^5.0.0-beta.32",
+    "pg": "^8.23.1",
     "qrcode.react": "^4.2.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"
@@ -23,6 +28,7 @@
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",

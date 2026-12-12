@@ -1,12 +1,10 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { ScanLine } from "lucide-react";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/session";
+import { COUNTER_ROLES, requireRole } from "@/lib/session";
 import { formatMXN } from "@/lib/config";
-import { EmptyState, PageHeader, PageSkeleton, Panel } from "@/components/ui";
+import { PageHeader, PageSkeleton, Panel } from "@/components/ui";
 import { CounterConsole } from "@/components/CounterConsole";
-import { SwitchToButton } from "@/components/SwitchToButton";
 import { OrderStatusBadge } from "@/components/CardBadges";
 import { AutoRefresh } from "@/components/AutoRefresh";
 
@@ -19,20 +17,7 @@ export default function CounterPage(props: PageProps<"/mostrador">) {
 }
 
 async function Counter({ searchParams }: PageProps<"/mostrador">) {
-  const [sp, user] = await Promise.all([searchParams, getCurrentUser()]);
-  const allowed = user.role === "STORE_STAFF" || user.role === "SUPER_ADMIN";
-
-  if (!allowed) {
-    return (
-      <div>
-        <PageHeader eyebrow="Modo Mostrador" title="Mostrador de tienda" />
-        <EmptyState icon={<ScanLine className="size-8" />} title="Solo para staff de tienda afiliada">
-          <p className="mb-4">Estás como {user.name}. Cambia al staff de Goblin Depot para escanear códigos.</p>
-          <SwitchToButton handle="staff-goblin" label="Entrar como Staff Goblin Depot" />
-        </EmptyState>
-      </div>
-    );
-  }
+  const [sp, user] = await Promise.all([searchParams, requireRole(COUNTER_ROLES)]);
 
   const storeFilter = user.role === "STORE_STAFF" && user.storeId ? { storeId: user.storeId } : {};
   const pending = await db.order.findMany({

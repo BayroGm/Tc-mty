@@ -11,7 +11,7 @@ import { PageSkeleton, Panel, btn } from "@/components/ui";
 import { QrCode } from "@/components/QrCode";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { Countdown } from "@/components/Countdown";
-import { CancelBinderButton, OpenAsBuyerButton } from "@/components/BinderActions";
+import { CancelBinderButton } from "@/components/BinderActions";
 
 export default function QrCheckoutPage(props: PageProps<"/carpeta/[code]">) {
   return (
@@ -44,7 +44,6 @@ async function QrCheckoutView({ params }: PageProps<"/carpeta/[code]">) {
   const proto = h.get("x-forwarded-proto") ?? "http";
   const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
   const checkoutUrl = `${proto}://${host}/checkout/${checkout.code}`;
-  const buyerCandidate = await db.user.findFirst({ where: { role: "BUYER", id: { not: user.id } } });
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -88,7 +87,6 @@ async function QrCheckoutView({ params }: PageProps<"/carpeta/[code]">) {
               <p className="mt-1 flex items-center gap-1.5 text-xs text-white/45">
                 <span className="size-1.5 animate-pulse rounded-full bg-gold" /> Esperando pago · expira en <Countdown to={checkout.expiresAt.toISOString()} />
               </p>
-              {buyerCandidate && <OpenAsBuyerButton handle={buyerCandidate.handle} name={buyerCandidate.name} code={checkout.code} />}
               <a href={checkoutUrl} target="_blank" rel="noreferrer" className={`${btn.ghost} mt-1 text-xs`}>
                 <ExternalLink className="size-3.5" /> Abrir link en otra pestaña
               </a>

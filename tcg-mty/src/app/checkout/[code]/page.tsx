@@ -26,12 +26,12 @@ async function Checkout({ params }: PageProps<"/checkout/[code]">) {
     <CheckoutView
       code={checkout.code}
       status={expired ? "EXPIRED" : checkout.status}
-      sellerName={checkout.seller.name}
-      sellerHandle={checkout.seller.handle}
+      sellerName={checkout.seller.name ?? checkout.seller.handle ?? "Vendedor"}
+      sellerHandle={checkout.seller.handle ?? ""}
       sellerColor={checkout.seller.avatarColor}
       buyerName={checkout.buyer?.name ?? null}
       isSeller={checkout.sellerId === user.id}
-      currentUserName={user.name}
+      currentUserName={user.name ?? user.email ?? "Tú"}
       balanceCents={user.wallet?.balanceCents ?? 0}
       totalCents={checkout.subtotalCents}
       expiresAt={checkout.expiresAt.toISOString()}

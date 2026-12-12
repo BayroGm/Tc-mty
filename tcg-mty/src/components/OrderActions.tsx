@@ -1,31 +1,9 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
-import { Loader2, Store, XCircle } from "lucide-react";
-import { cancelOrder, switchUser } from "@/lib/actions";
+import { Loader2, XCircle } from "lucide-react";
+import { cancelOrder } from "@/lib/actions";
 import { btn } from "@/components/ui";
-
-export function GoToCounterButton({ handle, code, label }: { handle: string; code: string; label: string }) {
-  const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  return (
-    <button
-      type="button"
-      disabled={pending}
-      onClick={() =>
-        startTransition(async () => {
-          await switchUser(handle, true);
-          router.push(`/mostrador?code=${encodeURIComponent(code)}`);
-        })
-      }
-      className={`${btn.secondary} mt-5 w-full`}
-    >
-      {pending ? <Loader2 className="size-4 animate-spin" /> : <Store className="size-4" />}
-      {label}
-    </button>
-  );
-}
 
 export function CancelOrderButton({ orderId }: { orderId: string }) {
   const [pending, startTransition] = useTransition();

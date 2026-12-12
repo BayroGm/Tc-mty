@@ -33,8 +33,8 @@ export type MarketListing = {
 type Props = {
   listings: MarketListing[];
   stores: { id: string; name: string; zone: string }[];
-  currentUserId: string;
-  currentUserName: string;
+  currentUserId: string | null;
+  currentUserName: string | null;
   rate: number;
 };
 
@@ -91,12 +91,12 @@ export function MarketplaceGrid({ listings, stores, currentUserId, currentUserNa
   return (
     <div>
       <div className="mb-5">
-        <p className="mb-1 text-xs font-semibold tracking-wider text-gold/90 uppercase">Hola, {currentUserName}</p>
+        <p className="mb-1 text-xs font-semibold tracking-wider text-gold/90 uppercase">{currentUserName ? `Hola, ${currentUserName}` : "Monterrey, N.L."}</p>
         <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Marketplace Monterrey</h1>
         <p className="mt-1 text-sm text-white/55">Magic · Pokémon · Yu-Gi-Oh! · One Piece — Escrow y entrega en tiendas de MTY · 1 USD = ${rate.toFixed(2)} MXN</p>
       </div>
 
-      <div className="sticky top-11 z-30 -mx-4 mb-5 border-b border-line bg-ink/85 px-4 py-3 backdrop-blur-xl sm:-mx-6 sm:px-6 lg:-mx-10 lg:px-10">
+      <div className="sticky top-12 z-30 -mx-4 mb-5 border-b border-line bg-ink/85 px-4 py-3 backdrop-blur-xl sm:-mx-6 sm:px-6 lg:-mx-10 lg:px-10">
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-white/35" />

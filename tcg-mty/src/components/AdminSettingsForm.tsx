@@ -2,13 +2,18 @@
 
 import { useState, useTransition } from "react";
 import { CheckCircle2, Loader2, Save } from "lucide-react";
-import { updateSettings } from "@/lib/actions";
+import { updateSettings } from "@/lib/admin-actions";
 import { btn, input } from "@/components/ui";
 
 type SettingsValues = {
   usdToMxnRate: number;
   escrowFeeBps: number;
   qrFeeBps: number;
+  isrWithholdingBps: number;
+  isrWithholdingNoRfcBps: number;
+  ivaWithholdingBps: number;
+  checkoutTtlMinutes: number;
+  minTopUpPesos: number;
   depositDeadlineHours: number;
   pickupWindowHours: number;
   qrCheckoutTtlMinutes: number;
@@ -19,6 +24,11 @@ const FIELDS: { key: keyof SettingsValues; label: string; hint: string; step: st
   { key: "usdToMxnRate", label: "Tipo de cambio USD → MXN", hint: "Re-precia publicaciones indexadas", step: "0.01" },
   { key: "escrowFeeBps", label: "Comisión Escrow (%)", hint: "Ventas con entrega en tienda", step: "0.1", asPercent: true },
   { key: "qrFeeBps", label: "Comisión QR en mesa (%)", hint: "Ventas presenciales", step: "0.1", asPercent: true },
+  { key: "isrWithholdingBps", label: "Retención ISR con RFC (%)", hint: "Art. 113-A LISR (valida con tu contador)", step: "0.01", asPercent: true },
+  { key: "isrWithholdingNoRfcBps", label: "Retención ISR sin RFC (%)", hint: "Vendedores sin RFC registrado", step: "0.01", asPercent: true },
+  { key: "ivaWithholdingBps", label: "Retención IVA (%)", hint: "0 si no aplica", step: "0.01", asPercent: true },
+  { key: "checkoutTtlMinutes", label: "Apartado en checkout (min)", hint: "Tiempo para pagar OXXO/SPEI", step: "1" },
+  { key: "minTopUpPesos", label: "Recarga mínima (MXN)", hint: "Mercado Pago", step: "1" },
   { key: "depositDeadlineHours", label: "Plazo de depósito (h)", hint: "Después se cancela y reembolsa", step: "1" },
   { key: "pickupWindowHours", label: "Ventana de recolección (h)", hint: "Después se libera el Escrow", step: "1" },
   { key: "qrCheckoutTtlMinutes", label: "Vigencia QR de mesa (min)", hint: "Tiempo que se apartan las cartas", step: "1" },
@@ -40,6 +50,11 @@ export function AdminSettingsForm({ settings, updatedAt }: { settings: SettingsV
         usdToMxnRate: Number(values.usdToMxnRate),
         escrowFeeBps: Math.round(Number(values.escrowFeeBps) * 100),
         qrFeeBps: Math.round(Number(values.qrFeeBps) * 100),
+        isrWithholdingBps: Math.round(Number(values.isrWithholdingBps) * 100),
+        isrWithholdingNoRfcBps: Math.round(Number(values.isrWithholdingNoRfcBps) * 100),
+        ivaWithholdingBps: Math.round(Number(values.ivaWithholdingBps) * 100),
+        checkoutTtlMinutes: Math.round(Number(values.checkoutTtlMinutes)),
+        minTopUpPesos: Number(values.minTopUpPesos),
         depositDeadlineHours: Math.round(Number(values.depositDeadlineHours)),
         pickupWindowHours: Math.round(Number(values.pickupWindowHours)),
         qrCheckoutTtlMinutes: Math.round(Number(values.qrCheckoutTtlMinutes)),

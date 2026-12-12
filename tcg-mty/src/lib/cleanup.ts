@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { getSettings } from "@/lib/settings";
 import { postLedgerEntryForUser } from "@/lib/ledger";
 import { formatMXN } from "@/lib/config";
+import { withholdingFor } from "@/lib/tax";
+import { releaseCheckout } from "@/lib/checkout";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 
 export type CleanupSummary = {
@@ -10,6 +12,7 @@ export type CleanupSummary = {
   expiredOrders: string[];
   autoReleasedOrders: string[];
   expiredCheckouts: string[];
+  expiredPurchases: string[];
   unlockedListings: number;
   errors: string[];
 };
@@ -25,7 +28,7 @@ const HOUR = 3600_000;
 export async function runCleanup(trigger: "cron" | "admin", now = new Date()): Promise<CleanupSummary> {
   const settings = await getSettings();
   const run = await db.cronRun.create({ data: { job: "cleanup", trigger } });
-  const summary: CleanupSummary = { ranAt: now.toISOString(), expiredOrders: [], autoReleasedOrders: [], expiredCheckouts: [], unlockedListings: 0, errors: [] };
+  const summary: CleanupSummary = { ranAt: now.toISOString(), expiredOrders: [], autoReleasedOrders: [], expiredCheckouts: [], expiredPurchases: [], unlockedListings: 0, errors: [] };
   const outbox: NotificationInput[] = [];
 
   try {
@@ -84,19 +87,22 @@ export async function runCleanup(trigger: "cron" | "admin", now = new Date()): P
     const pickupCutoff = new Date(now.getTime() - settings.pickupWindowHours * HOUR);
     const unclaimed = await db.order.findMany({
       where: { channel: "ONLINE", status: "READY_FOR_PICKUP", depositedAt: { lte: pickupCutoff } },
-      include: { listing: { include: { catalog: true } }, store: true },
+      include: { listing: { include: { catalog: true } }, store: true, seller: true },
     });
 
     for (const order of unclaimed) {
+      const tax = withholdingFor(order.amountCents, order.seller, settings);
+      const payout = order.amountCents - order.feeCents - tax.totalCents;
       try {
         const done = await db.$transaction(async (tx) => {
           const claimed = await tx.order.updateMany({
             where: { id: order.id, status: "READY_FOR_PICKUP" },
-            data: { status: "COMPLETED", releaseReason: "AUTO_EXPIRY", completedAt: now },
+            data: { status: "COMPLETED", releaseReason: "AUTO_EXPIRY", completedAt: now, taxWithheldCents: tax.totalCents },
           });
           if (claimed.count !== 1) return false;
           await postLedgerEntryForUser(tx, order.sellerId, {
-            amountCents: order.amountCents - order.feeCents,
+            amountCents: payout,
+            taxWithheldCents: tax.totalCents,
             type: "SALE_PAYOUT",
             description: `Escrow liberado automáticamente: ${order.listing.catalog.name} (−${order.feeRateBps / 100}% comisión)`,
             orderId: order.id,
@@ -110,7 +116,7 @@ export async function runCleanup(trigger: "cron" | "admin", now = new Date()): P
             userId: order.sellerId,
             event: "ESCROW_AUTO_RELEASED",
             title: "Pago liberado",
-            body: `El comprador no recogió ${order.listing.catalog.name} en ${Math.round(settings.pickupWindowHours / 24)} días. Liberamos ${formatMXN(order.amountCents - order.feeCents)} a tu Wallet.`,
+            body: `El comprador no recogió ${order.listing.catalog.name} en ${Math.round(settings.pickupWindowHours / 24)} días. Liberamos ${formatMXN(payout)} a tu Wallet.`,
             href: `/pedidos/${order.id}`,
             data: { orderCode: order.code },
           },
@@ -150,6 +156,24 @@ export async function runCleanup(trigger: "cron" | "admin", now = new Date()): P
         });
       } catch (error) {
         summary.errors.push(`${checkout.code}: ${error instanceof Error ? error.message : "error"}`);
+      }
+    }
+
+    const stalePurchases = await db.checkout.findMany({ where: { status: "PENDING_PAYMENT", expiresAt: { lte: now } } });
+    for (const checkout of stalePurchases) {
+      try {
+        const released = await db.$transaction((tx) => releaseCheckout(tx, checkout.id, "EXPIRED"));
+        if (!released) continue;
+        summary.expiredPurchases.push(checkout.id);
+        outbox.push({
+          userId: checkout.buyerId,
+          event: "ORDER_EXPIRED",
+          title: "Tu compra expiró sin pago",
+          body: `No recibimos el pago de ${formatMXN(checkout.externalCents)}. Liberamos las cartas${checkout.walletAppliedCents ? ` y te devolvimos ${formatMXN(checkout.walletAppliedCents)} de saldo` : ""}.`,
+          href: "/carrito",
+        });
+      } catch (error) {
+        summary.errors.push(`checkout ${checkout.id}: ${error instanceof Error ? error.message : "error"}`);
       }
     }
 

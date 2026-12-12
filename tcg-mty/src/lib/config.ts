@@ -1,4 +1,3 @@
-export const DEMO_COOKIE = "tcg_demo_user";
 
 export const GAMES = ["MTG", "POKEMON", "YUGIOH", "ONE_PIECE"] as const;
 export type GameId = (typeof GAMES)[number];

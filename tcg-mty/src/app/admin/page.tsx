@@ -2,16 +2,16 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { Coins, Landmark, Layers, Lock, PackageCheck, ShieldCheck, ShieldAlert } from "lucide-react";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/session";
+import { ADMIN_ROLES, requireRole } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { GAME_LABEL, formatBps, formatMXN } from "@/lib/config";
 import { maskClabe } from "@/lib/clabe";
-import { Avatar, EmptyState, PageHeader, PageSkeleton, Panel } from "@/components/ui";
+import { Avatar, PageHeader, PageSkeleton, Panel } from "@/components/ui";
 import { GameBadge, OrderStatusBadge } from "@/components/CardBadges";
-import { SwitchToButton } from "@/components/SwitchToButton";
 import { AdminSettingsForm } from "@/components/AdminSettingsForm";
 import { PayoutDecision } from "@/components/PayoutDecision";
 import { CronRunner } from "@/components/CronRunner";
+import { DisputeResolver } from "@/components/DisputeResolver";
 
 export default function AdminPage() {
   return (
@@ -24,20 +24,14 @@ export default function AdminPage() {
 type IntegrityRow = { handle: string; balance: number; latest: number | null; total: number | null; entries: number };
 
 async function Admin() {
-  const user = await getCurrentUser();
-  if (user.role !== "SUPER_ADMIN") {
-    return (
-      <div>
-        <PageHeader eyebrow="Super Admin" title="Panel de administración" />
-        <EmptyState icon={<ShieldCheck className="size-8" />} title="Acceso restringido">
-          <p className="mb-4">Estás como {user.name}. Cambia a Luis (Super Admin) para ver las métricas.</p>
-          <SwitchToButton handle="luis" label="Entrar como Luis (Super Admin)" />
-        </EmptyState>
-      </div>
-    );
-  }
+  await requireRole(ADMIN_ROLES);
 
   const settings = await getSettings();
+  const [disputes, payments, taxes] = await Promise.all([
+    db.dispute.findMany({ where: { status: { in: ["OPEN", "UNDER_REVIEW"] } }, include: { payment: { include: { user: true } }, order: true }, orderBy: { createdAt: "desc" }, take: 10 }),
+    db.payment.findMany({ include: { user: true }, orderBy: { createdAt: "desc" }, take: 8 }),
+    db.order.aggregate({ _sum: { taxWithheldCents: true }, where: { status: "COMPLETED" } }),
+  ]);
   const [completed, activeListings, escrow, fees, gmv, byChannel, stores, users, recent, payouts, payoutPending, cronRuns, byGame, integrity] = await Promise.all([
     db.order.count({ where: { status: "COMPLETED" } }),
     db.listing.aggregate({ _count: true, _sum: { quantity: true }, where: { status: "ACTIVE", quantity: { gt: 0 } } }),
@@ -49,7 +43,7 @@ async function Admin() {
       include: { orders: { select: { status: true, amountCents: true } }, _count: { select: { listings: { where: { status: "ACTIVE" } } } } },
       orderBy: { name: "asc" },
     }),
-    db.user.findMany({ include: { wallet: true }, orderBy: { createdAt: "asc" } }),
+    db.user.findMany({ include: { wallet: true }, orderBy: { wallet: { balanceCents: "desc" } }, take: 8 }),
     db.order.findMany({ include: { listing: { include: { catalog: true } }, buyer: true, seller: true, store: true }, orderBy: { createdAt: "desc" }, take: 10 }),
     db.payoutRequest.findMany({ where: { status: "REQUESTED" }, include: { user: true }, orderBy: { createdAt: "asc" } }),
     db.payoutRequest.aggregate({ _sum: { amountCents: true }, where: { status: "REQUESTED" } }),
@@ -58,7 +52,7 @@ async function Admin() {
     db.$queryRaw<IntegrityRow[]>`
       SELECT u.handle AS handle,
              w.balance_cents AS balance,
-             (SELECT t.balance_after_cents FROM transactions t WHERE t.wallet_id = w.id ORDER BY t.rowid DESC LIMIT 1) AS latest,
+             (SELECT t.balance_after_cents FROM transactions t WHERE t.wallet_id = w.id ORDER BY t.seq DESC LIMIT 1) AS latest,
              (SELECT SUM(t.amount_cents) FROM transactions t WHERE t.wallet_id = w.id) AS total,
              (SELECT COUNT(*) FROM transactions t WHERE t.wallet_id = w.id) AS entries
       FROM wallets w JOIN users u ON u.id = w.user_id`,
@@ -79,13 +73,13 @@ async function Admin() {
     { label: "Pedidos concretados", value: String(completed), sub: `GMV ${formatMXN(gmv._sum.amountCents ?? 0)}`, icon: PackageCheck, tone: "text-emerald-300" },
     { label: "Publicaciones activas", value: String(activeListings._count), sub: `${activeListings._sum.quantity ?? 0} piezas en venta`, icon: Layers, tone: "text-sky-300" },
     { label: "Retenido en Escrow", value: formatMXN(escrow._sum.amountCents ?? 0), sub: `${escrow._count} pedidos abiertos`, icon: Lock, tone: "text-amber-300" },
-    { label: "Ganado por comisiones", value: formatMXN(fees._sum.feeCents ?? 0), sub: `${formatBps(settings.escrowFeeBps)} Escrow · ${formatBps(settings.qrFeeBps)} mesa`, icon: Coins, tone: "text-gold" },
+    { label: "Ganado por comisiones", value: formatMXN(fees._sum.feeCents ?? 0), sub: `Retenciones fiscales: ${formatMXN(taxes._sum.taxWithheldCents ?? 0)}`, icon: Coins, tone: "text-gold" },
   ];
   const fmt = new Intl.DateTimeFormat("es-MX", { dateStyle: "short", timeStyle: "short", timeZone: "America/Monterrey" });
 
   return (
     <div>
-      <PageHeader eyebrow="Super Admin" title="Panel de control" description="Métricas calculadas en vivo desde la base de datos local (SQLite)." />
+      <PageHeader eyebrow="Super Admin" title="Panel de control" description="Métricas calculadas en vivo desde PostgreSQL." />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {kpis.map(({ label, value, sub, icon: Icon, tone }) => (
@@ -108,6 +102,11 @@ async function Admin() {
               usdToMxnRate: settings.usdToMxnRate,
               escrowFeeBps: settings.escrowFeeBps,
               qrFeeBps: settings.qrFeeBps,
+              isrWithholdingBps: settings.isrWithholdingBps,
+              isrWithholdingNoRfcBps: settings.isrWithholdingNoRfcBps,
+              ivaWithholdingBps: settings.ivaWithholdingBps,
+              checkoutTtlMinutes: settings.checkoutTtlMinutes,
+              minTopUpPesos: settings.minTopUpCents / 100,
               depositDeadlineHours: settings.depositDeadlineHours,
               pickupWindowHours: settings.pickupWindowHours,
               qrCheckoutTtlMinutes: settings.qrCheckoutTtlMinutes,
@@ -125,12 +124,12 @@ async function Admin() {
             <p className={`text-sm font-semibold ${ledgerOk ? "text-emerald-300" : "text-rose-300"}`}>
               {ledgerOk ? "Cuadra: saldo = último balance_after = Σ montos" : "Descuadre detectado"}
             </p>
-            <p className="mt-1 text-[11px] text-white/45">{ledgerEntries} asientos inmutables (UPDATE/DELETE bloqueados por triggers SQLite).</p>
+            <p className="mt-1 text-[11px] text-white/45">{ledgerEntries} asientos inmutables (UPDATE/DELETE bloqueados por triggers de PostgreSQL).</p>
             <ul className="mt-3 space-y-1.5">
               {users.map((u) => (
                 <li key={u.id} className="flex items-center gap-2 text-sm">
-                  <Avatar name={u.name} color={u.avatarColor} size={22} />
-                  <span className="min-w-0 flex-1 truncate">{u.name}</span>
+                  <Avatar name={u.name ?? u.email ?? "?"} color={u.avatarColor} size={22} />
+                  <span className="min-w-0 flex-1 truncate">{u.name ?? u.email}</span>
                   <span className="text-white/70 tabular-nums">{formatMXN(u.wallet?.balanceCents ?? 0)}</span>
                 </li>
               ))}
@@ -169,7 +168,7 @@ async function Admin() {
               {payouts.map((p) => (
                 <li key={p.id} className="rounded-xl border border-line bg-white/[0.02] p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold">{p.user.name}</span>
+                    <span className="font-semibold">{p.user.name ?? p.user.email}</span>
                     <span className="font-bold tabular-nums">{formatMXN(p.amountCents)}</span>
                   </div>
                   <p className="mt-0.5 text-[11px] text-white/50">
@@ -252,6 +251,50 @@ async function Admin() {
         </Panel>
       </div>
 
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <Panel className="p-4">
+          <p className="mb-3 text-xs font-semibold tracking-wider text-white/40 uppercase">Disputas abiertas</p>
+          {disputes.length === 0 ? (
+            <p className="text-sm text-white/45">Sin disputas abiertas.</p>
+          ) : (
+            <ul className="space-y-3">
+              {disputes.map((d) => (
+                <li key={d.id} className="rounded-xl border border-line bg-white/[0.02] p-3 text-sm">
+                  <p className="text-white/80">{d.reason}</p>
+                  <p className="mt-0.5 text-[11px] text-white/45">
+                    {d.payment ? `Pago ${d.payment.externalPaymentId ?? d.payment.id} · ${d.payment.user.email ?? ""}` : d.order ? `Pedido ${d.order.code}` : ""} · {fmt.format(d.createdAt)}
+                  </p>
+                  <DisputeResolver disputeId={d.id} status={d.status} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+        <Panel className="p-4">
+          <p className="mb-3 text-xs font-semibold tracking-wider text-white/40 uppercase">Pagos Mercado Pago recientes</p>
+          {payments.length === 0 ? (
+            <p className="text-sm text-white/45">Sin pagos todavía.</p>
+          ) : (
+            <ul className="divide-y divide-line text-sm">
+              {payments.map((p) => (
+                <li key={p.id} className="flex items-center justify-between gap-2 py-2">
+                  <span className="min-w-0">
+                    <span className="block truncate">{p.user.email}</span>
+                    <span className="block text-[11px] text-white/45">
+                      {p.purpose === "TOP_UP" ? "Recarga" : "Compra"} · {p.paymentMethod ?? "—"} · MP {p.externalPaymentId ?? "—"}
+                    </span>
+                  </span>
+                  <span className="text-right">
+                    <span className="block font-semibold tabular-nums">{formatMXN(p.amountCents)}</span>
+                    <span className="block text-[10px] text-white/50">{p.status}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+
       <Panel className="mt-4 p-4">
         <p className="mb-3 text-xs font-semibold tracking-wider text-white/40 uppercase">Pedidos recientes</p>
         <div className="overflow-x-auto">
@@ -280,7 +323,7 @@ async function Admin() {
                     <GameBadge game={o.listing.catalog.game} />
                   </td>
                   <td className="text-white/70">
-                    {o.seller.name} → {o.buyer.name}
+                    {o.seller.handle ?? o.seller.name} → {o.buyer.handle ?? o.buyer.name}
                   </td>
                   <td>
                     <OrderStatusBadge status={o.status} />

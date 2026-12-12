@@ -2,7 +2,8 @@ import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import { AppNav } from "@/components/AppNav";
-import { DemoSwitcher } from "@/components/DemoSwitcher";
+import { RoleNav } from "@/components/RoleNav";
+import { UserBar } from "@/components/UserBar";
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
@@ -26,11 +27,13 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="es-MX" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="min-h-full">
-        <Suspense fallback={<div className="h-11 border-b border-line bg-ink/80" />}>
-          <DemoSwitcher />
+        <Suspense fallback={<div className="h-12 border-b border-line bg-ink/80" />}>
+          <UserBar />
         </Suspense>
         <div className="mx-auto flex w-full max-w-7xl">
-          <AppNav />
+          <Suspense fallback={<AppNav role={null} />}>
+            <RoleNav />
+          </Suspense>
           <main className="min-w-0 flex-1 px-4 pt-5 pb-28 sm:px-6 lg:px-10 lg:pb-12">{children}</main>
         </div>
       </body>

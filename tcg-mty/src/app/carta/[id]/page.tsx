@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, TrendingUp } from "lucide-react";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/session";
+import { getOptionalUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { METADATA_LABEL } from "@/lib/catalog";
 import { referenceUsdCents } from "@/lib/listings";
@@ -11,7 +11,7 @@ import { CONDITION_LABEL, FOIL_LABEL, GAME_LABEL, LANGUAGE_LABEL, feeFor, format
 import { CardImage } from "@/components/CardImage";
 import { ConditionBadge, FinishBadge, GameBadge, IndexedBadge, LanguageBadge } from "@/components/CardBadges";
 import { Avatar, PageSkeleton, Panel } from "@/components/ui";
-import { BuyPanel } from "@/components/BuyPanel";
+import { AddToCartPanel } from "@/components/AddToCartPanel";
 
 export default function CardPage(props: PageProps<"/carta/[id]">) {
   return (
@@ -22,7 +22,7 @@ export default function CardPage(props: PageProps<"/carta/[id]">) {
 }
 
 async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
-  const [{ id }, sp, user, settings] = await Promise.all([params, searchParams, getCurrentUser(), getSettings()]);
+  const [{ id }, sp, user, settings] = await Promise.all([params, searchParams, getOptionalUser(), getSettings()]);
   const listing = await db.listing.findUnique({
     where: { id },
     include: {
@@ -34,19 +34,16 @@ async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
   });
   if (!listing) notFound();
   const now = new Date();
-  const [stores, others] = await Promise.all([
-    db.store.findMany({ orderBy: { name: "asc" } }),
-    db.listing.findMany({
+  const others = await db.listing.findMany({
       where: { catalog: { game: listing.catalog.game, name: listing.catalog.name }, status: "ACTIVE", id: { not: listing.id } },
       include: { preferredStore: true },
       take: 4,
-    }),
-  ]);
+    });
 
   const card = listing.catalog;
   const locked = listing.lockedByCheckout?.status === "OPEN" && listing.lockedByCheckout.expiresAt > now;
   const available = listing.status === "ACTIVE" && listing.quantity > 0 && !locked;
-  const mine = listing.sellerId === user.id;
+  const mine = listing.sellerId === user?.id;
   const refUsd = referenceUsdCents(card, listing.finish);
   const metadata = Object.entries((card.metadata ?? {}) as Record<string, string | number | null>).filter(([, v]) => v !== null && v !== "");
 
@@ -111,11 +108,11 @@ async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
             <Panel className="p-4">
               <p className="mb-3 text-xs font-semibold tracking-wider text-white/40 uppercase">Vendedor</p>
               <div className="flex items-center gap-3">
-                <Avatar name={listing.seller.name} color={listing.seller.avatarColor} size={40} />
+                <Avatar name={listing.seller.name ?? listing.seller.handle ?? "V"} color={listing.seller.avatarColor} size={40} />
                 <div>
-                  <p className="font-semibold">{listing.seller.name}</p>
+                  <p className="font-semibold">{listing.seller.name ?? `@${listing.seller.handle}`}</p>
                   <p className="text-xs text-white/50">
-                    {listing.seller.tagline} · {listing.seller._count.sales} ventas completadas
+                    {listing.seller.sellerSince ? `Vende desde ${listing.seller.sellerSince.getFullYear()}` : "Vendedor"} · {listing.seller._count.sales} ventas completadas
                   </p>
                 </div>
               </div>
@@ -128,12 +125,14 @@ async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
 
           <div className="mt-4">
             {available && !mine ? (
-              <BuyPanel
+              <AddToCartPanel
                 listingId={listing.id}
                 priceCents={listing.priceCents}
-                balanceCents={user.wallet?.balanceCents ?? 0}
-                defaultStoreId={listing.preferredStoreId}
-                stores={stores.map((s) => ({ id: s.id, name: s.name, zone: s.zone, address: s.address, hours: s.hours }))}
+                available={listing.quantity}
+                storeName={listing.preferredStore.name}
+                storeZone={listing.preferredStore.zone}
+                storeAddress={listing.preferredStore.address}
+                signedIn={Boolean(user)}
               />
             ) : (
               <Panel className="flex gap-2 p-4 text-sm text-white/60">
@@ -144,7 +143,7 @@ async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
                   </>
                 ) : mine ? (
                   <span>
-                    Esta es tu publicación. Cambia a <b>Modo Comprador</b> en la barra superior para probar la compra. Comisión al vender: {formatBps(settings.escrowFeeBps)} (
+                    Esta es tu publicación. Comisión al vender: {formatBps(settings.escrowFeeBps)} (
                     {formatMXN(feeFor(listing.priceCents, settings.escrowFeeBps))}).
                   </span>
                 ) : (

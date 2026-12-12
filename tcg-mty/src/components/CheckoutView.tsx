@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
-import { Check, CheckCircle2, Loader2, Lock, Repeat, ShieldAlert } from "lucide-react";
-import { payQrCheckout, switchUser } from "@/lib/actions";
+import Link from "next/link";
+import { Check, CheckCircle2, Loader2, Lock, ShieldAlert } from "lucide-react";
+import { payQrCheckout } from "@/lib/actions";
 import { formatMXN } from "@/lib/config";
 import { CardImage } from "@/components/CardImage";
 import { ConditionBadge, FinishBadge, GameBadge, LanguageBadge } from "@/components/CardBadges";
@@ -44,7 +44,6 @@ export function CheckoutView(props: {
   expiresAt: string;
   items: Item[];
 }) {
-  const router = useRouter();
   const [checked, setChecked] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [paid, setPaid] = useState(props.status === "PAID");
@@ -61,13 +60,6 @@ export function CheckoutView(props: {
     });
   }
 
-  function backToSeller() {
-    startTransition(async () => {
-      await switchUser(props.sellerHandle, true);
-      router.push(`/carpeta/${props.code}`);
-    });
-  }
-
   if (paid) {
     return (
       <div className="mx-auto max-w-md pt-6 text-center">
@@ -76,10 +68,9 @@ export function CheckoutView(props: {
         <p className="mt-2 text-sm text-white/60">
           {props.buyerName ?? props.currentUserName} pagó {formatMXN(props.totalCents)} a {props.sellerName}. ¡Recibe tus {props.items.length} cartas en mano!
         </p>
-        <button type="button" onClick={backToSeller} disabled={pending} className={`${btn.secondary} mt-6`}>
-          {pending ? <Loader2 className="size-4 animate-spin" /> : <Repeat className="size-4" />}
-          Ver confirmación como {props.sellerName}
-        </button>
+        <Link href="/pedidos" className={`${btn.secondary} mt-6`}>
+          Ver mis pedidos
+        </Link>
       </div>
     );
   }
@@ -103,7 +94,7 @@ export function CheckoutView(props: {
 
       {props.isSeller && (
         <div className="mb-4 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
-          Estás viendo tu propio QR. Cambia a <b>Modo Comprador</b> en la barra Demo para pagar.
+          Estás viendo tu propio QR. El comprador debe abrir este QR desde su propia cuenta.
         </div>
       )}
 

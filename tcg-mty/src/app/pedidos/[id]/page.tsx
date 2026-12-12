@@ -12,7 +12,7 @@ import { Countdown } from "@/components/Countdown";
 import { PageSkeleton, Panel } from "@/components/ui";
 import { QrCode } from "@/components/QrCode";
 import { AutoRefresh } from "@/components/AutoRefresh";
-import { GoToCounterButton, CancelOrderButton } from "@/components/OrderActions";
+import { CancelOrderButton } from "@/components/OrderActions";
 
 export default function OrderPage(props: PageProps<"/pedidos/[id]">) {
   return (
@@ -36,13 +36,11 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
   if (!isBuyer && !isSeller && !isOps) {
     return (
       <Panel className="p-6 text-center text-sm text-white/60">
-        Este pedido no te pertenece. Cambia de usuario en la barra Demo (comprador: {order.buyer.name}, vendedor: {order.seller.name}).
+        Este pedido no te pertenece. Solo el comprador, el vendedor y el staff de la tienda pueden verlo.
       </Panel>
     );
   }
 
-  const counterStaff = order.storeId ? await db.user.findFirst({ where: { role: "STORE_STAFF", storeId: order.storeId } }) : null;
-  const opsHandle = counterStaff?.handle ?? "luis";
   const open = order.status === "ESCROW_HELD" || order.status === "READY_FOR_PICKUP";
   const payout = order.amountCents - order.feeCents;
   const canPickup = order.channel === "ONLINE" && !order.pickedUpAt && (order.status === "READY_FOR_PICKUP" || order.releaseReason === "AUTO_EXPIRY");
@@ -135,9 +133,6 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
                   <p className="mt-1 text-[11px] text-white/40">No compartas tu PIN hasta revisar la carta.</p>
                 </div>
               </div>
-              {canPickup && (
-                <GoToCounterButton handle={opsHandle} code={order.pickupCode ?? ""} label="Simular: ir a recoger a la tienda" />
-              )}
             </Panel>
           )}
 
@@ -162,7 +157,6 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
                   <p className="font-semibold">{order.buyer.name}</p>
                 </div>
               </div>
-              {order.status === "ESCROW_HELD" && <GoToCounterButton handle={opsHandle} code={order.depositCode ?? ""} label="Simular: ir a depositar a la tienda" />}
             </Panel>
           )}
 

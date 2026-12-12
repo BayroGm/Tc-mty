@@ -4,6 +4,7 @@ type LedgerClient = Prisma.TransactionClient;
 
 export type TxTypeName =
   | "TOP_UP"
+  | "PAYMENT_IN"
   | "ESCROW_HOLD"
   | "ESCROW_REFUND"
   | "SALE_PAYOUT"
@@ -27,6 +28,9 @@ export type LedgerEntryInput = {
   orderId?: string;
   qrCheckoutId?: string;
   payoutRequestId?: string;
+  checkoutId?: string;
+  paymentId?: string;
+  taxWithheldCents?: number;
   createdAt?: Date;
 };
 
@@ -39,6 +43,7 @@ export async function postLedgerEntry(tx: LedgerClient, input: LedgerEntryInput)
   if (!Number.isInteger(input.amountCents) || input.amountCents === 0) {
     throw new LedgerError("El monto del movimiento debe ser un entero distinto de cero.");
   }
+  await tx.$queryRaw`SELECT id FROM "wallets" WHERE id = ${input.walletId} FOR UPDATE`;
   const wallet = await tx.wallet.findUnique({ where: { id: input.walletId } });
   if (!wallet) throw new LedgerError("Wallet no encontrada.");
 
@@ -57,6 +62,9 @@ export async function postLedgerEntry(tx: LedgerClient, input: LedgerEntryInput)
       orderId: input.orderId,
       qrCheckoutId: input.qrCheckoutId,
       payoutRequestId: input.payoutRequestId,
+      checkoutId: input.checkoutId,
+      paymentId: input.paymentId,
+      taxWithheldCents: input.taxWithheldCents ?? 0,
       createdAt: input.createdAt,
     },
   });

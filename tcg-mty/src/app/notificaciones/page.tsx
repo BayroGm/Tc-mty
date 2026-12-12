@@ -25,7 +25,7 @@ async function Notifications() {
   return (
     <div className="mx-auto max-w-2xl">
       {unread > 0 && <MarkReadOnView />}
-      <PageHeader eyebrow={user.name} title="Notificaciones" description="Bandeja in-app. Los mismos eventos se envían por WhatsApp y Push cuando esos canales están configurados." />
+      <PageHeader eyebrow={user.name ?? user.email ?? undefined} title="Notificaciones" description="Bandeja in-app. Los mismos eventos se envían por WhatsApp y Push cuando esos canales están configurados." />
       {items.length === 0 ? (
         <EmptyState icon={<Bell className="size-8" />} title="Sin notificaciones">
           Aquí verás ventas, depósitos, entregas, vencimientos y retiros.

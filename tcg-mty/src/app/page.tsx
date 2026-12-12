@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/session";
+import { getOptionalUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { unlockedListingWhere } from "@/lib/listings";
 import { PageSkeleton } from "@/components/ui";
@@ -15,11 +15,11 @@ export default function HomePage() {
 }
 
 async function Marketplace() {
-  const user = await getCurrentUser();
+  const user = await getOptionalUser();
   const now = new Date();
   const [listings, stores, settings] = await Promise.all([
     db.listing.findMany({
-      where: { status: "ACTIVE", quantity: { gt: 0 }, ...unlockedListingWhere(now) },
+      where: { status: "ACTIVE", quantity: { gt: 0 }, seller: { suspendedAt: null }, ...unlockedListingWhere(now) },
       include: { preferredStore: true, seller: true, catalog: true },
       orderBy: { createdAt: "desc" },
     }),
@@ -29,8 +29,8 @@ async function Marketplace() {
 
   return (
     <MarketplaceGrid
-      currentUserId={user.id}
-      currentUserName={user.name}
+      currentUserId={user?.id ?? null}
+      currentUserName={user?.name ?? null}
       rate={settings.usdToMxnRate}
       stores={stores.map((s) => ({ id: s.id, name: s.name, zone: s.zone }))}
       listings={listings.map((l) => ({
@@ -51,7 +51,7 @@ async function Marketplace() {
         storeName: l.preferredStore.name,
         storeZone: l.preferredStore.zone,
         sellerId: l.sellerId,
-        sellerName: l.seller.name,
+        sellerName: l.seller.handle ?? l.seller.name ?? "vendedor",
         createdAt: l.createdAt.toISOString(),
       }))}
     />

@@ -1,30 +1,19 @@
 "use server";
 
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { refresh, revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/session";
+import { COUNTER_ROLES, SELLER_ROLES, getCurrentUser, hasRole } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { LedgerError, postLedgerEntryForUser } from "@/lib/ledger";
 import { catalogPrintings } from "@/lib/catalog";
-import { recomputeIndexedListings, referenceUsdCents, unlockedListingWhere } from "@/lib/listings";
+import { referenceUsdCents, unlockedListingWhere } from "@/lib/listings";
 import { notifications, type NotificationInput } from "@/lib/notifications";
-import { runCleanup, type CleanupSummary } from "@/lib/cleanup";
-import { validateClabe } from "@/lib/clabe";
-import { CONDITIONS, DEMO_COOKIE, FINISHES, GAMES, LANGUAGES, feeFor, formatMXN, indexedPriceCents, type GameId } from "@/lib/config";
-import { binderCode, depositCode, orderCode, parseScannedCode, pickupCode, randomCode, randomPin } from "@/lib/codes";
+import { withholdingFor } from "@/lib/tax";
+import { CONDITIONS, FINISHES, GAMES, LANGUAGES, feeFor, formatMXN, indexedPriceCents, type GameId } from "@/lib/config";
+import { binderCode, orderCode, parseScannedCode } from "@/lib/codes";
 
 export type ActionResult = { ok: boolean; message: string; orderId?: string };
-
-const HOUR = 3600_000;
-
-const MODE_HOME: Record<string, string> = {
-  BUYER: "/",
-  SELLER: "/pedidos?tab=ventas",
-  STORE_STAFF: "/mostrador",
-  SUPER_ADMIN: "/admin",
-};
 
 function failure(error: unknown): ActionResult {
   if (error instanceof LedgerError) return { ok: false, message: error.message };
@@ -32,162 +21,7 @@ function failure(error: unknown): ActionResult {
   throw error;
 }
 
-/* ---------------- Demo session ---------------- */
-
-export async function switchUser(handle: string, stay = false) {
-  const user = await db.user.findUnique({ where: { handle } });
-  if (!user) return;
-  (await cookies()).set(DEMO_COOKIE, handle, { path: "/", sameSite: "lax", maxAge: 60 * 60 * 24 * 30 });
-  revalidatePath("/", "layout");
-  if (!stay) redirect(MODE_HOME[user.role] ?? "/");
-}
-
-/* ---------------- Wallet & payouts ---------------- */
-
-export async function topUpWallet(amountPesos: number) {
-  const user = await getCurrentUser();
-  const cents = Math.round(Math.min(Math.max(amountPesos, 0), 20000) * 100);
-  if (cents <= 0) return;
-  await db.$transaction((tx) => postLedgerEntryForUser(tx, user.id, { amountCents: cents, type: "TOP_UP", description: "Recarga ficticia de demo" }));
-  refresh();
-}
-
-export async function requestPayout(input: { amountPesos: number; clabe: string; accountHolder: string }): Promise<ActionResult> {
-  const user = await getCurrentUser();
-  const settings = await getSettings();
-  const clabe = validateClabe(input.clabe);
-  if (!clabe.ok) return { ok: false, message: clabe.message };
-  const holder = input.accountHolder.trim();
-  if (holder.length < 3) return { ok: false, message: "Escribe el nombre del titular de la cuenta." };
-  const amountCents = Math.round(input.amountPesos * 100);
-  if (!(amountCents >= settings.minPayoutCents)) return { ok: false, message: `El retiro mínimo es ${formatMXN(settings.minPayoutCents)}.` };
-
-  try {
-    const payout = await db.$transaction(async (tx) => {
-      const wallet = await tx.wallet.findUnique({ where: { userId: user.id } });
-      if (!wallet) throw new LedgerError("No tienes Wallet.");
-      const request = await tx.payoutRequest.create({
-        data: { userId: user.id, walletId: wallet.id, amountCents, clabe: clabe.clabe, bankName: clabe.bankName, accountHolder: holder },
-      });
-      await postLedgerEntryForUser(tx, user.id, {
-        amountCents: -amountCents,
-        type: "PAYOUT_HOLD",
-        description: `Retiro solicitado a ${clabe.bankName} ···${clabe.clabe.slice(-4)}`,
-        payoutRequestId: request.id,
-      });
-      return request;
-    });
-    await notifications.notify([
-      {
-        userId: user.id,
-        event: "PAYOUT_REQUESTED",
-        title: "Solicitud de retiro recibida",
-        body: `Procesaremos ${formatMXN(amountCents)} vía SPEI a ${payout.bankName} ···${payout.clabe.slice(-4)}.`,
-        href: "/wallet",
-      },
-    ]);
-    refresh();
-    return { ok: true, message: `Retiro de ${formatMXN(amountCents)} solicitado.` };
-  } catch (error) {
-    return failure(error);
-  }
-}
-
-export async function processPayout(payoutId: string, decision: "PAID" | "REJECTED", reason = ""): Promise<ActionResult> {
-  const admin = await getCurrentUser();
-  if (admin.role !== "SUPER_ADMIN") return { ok: false, message: "Solo el Super Admin procesa retiros." };
-  try {
-    const payout = await db.$transaction(async (tx) => {
-      const claimed = await tx.payoutRequest.updateMany({
-        where: { id: payoutId, status: "REQUESTED" },
-        data:
-          decision === "PAID"
-            ? { status: "PAID", processedAt: new Date(), speiReference: `SPEI${Date.now().toString().slice(-8)}${randomCode(4)}` }
-            : { status: "REJECTED", processedAt: new Date(), rejectionReason: reason.trim() || "Datos bancarios no verificados" },
-      });
-      if (claimed.count !== 1) throw new LedgerError("Esta solicitud ya fue procesada.");
-      const p = await tx.payoutRequest.findUniqueOrThrow({ where: { id: payoutId } });
-      if (decision === "REJECTED") {
-        await postLedgerEntryForUser(tx, p.userId, {
-          amountCents: p.amountCents,
-          type: "PAYOUT_REVERSAL",
-          description: `Retiro rechazado: ${p.rejectionReason}`,
-          payoutRequestId: p.id,
-        });
-      }
-      return p;
-    });
-    await notifications.notify([
-      decision === "PAID"
-        ? {
-            userId: payout.userId,
-            event: "PAYOUT_PAID",
-            title: "Retiro enviado por SPEI",
-            body: `${formatMXN(payout.amountCents)} enviados a ${payout.bankName} ···${payout.clabe.slice(-4)}. Ref: ${payout.speiReference}.`,
-            href: "/wallet",
-          }
-        : {
-            userId: payout.userId,
-            event: "PAYOUT_REJECTED",
-            title: "Retiro rechazado",
-            body: `${payout.rejectionReason}. Regresamos ${formatMXN(payout.amountCents)} a tu Wallet.`,
-            href: "/wallet",
-          },
-    ]);
-    refresh();
-    return { ok: true, message: decision === "PAID" ? "Retiro marcado como pagado." : "Retiro rechazado y saldo devuelto." };
-  } catch (error) {
-    return failure(error);
-  }
-}
-
-/* ---------------- Admin ---------------- */
-
-export async function updateSettings(input: {
-  usdToMxnRate: number;
-  escrowFeeBps: number;
-  qrFeeBps: number;
-  depositDeadlineHours: number;
-  pickupWindowHours: number;
-  qrCheckoutTtlMinutes: number;
-  minPayoutPesos: number;
-}): Promise<ActionResult> {
-  const admin = await getCurrentUser();
-  if (admin.role !== "SUPER_ADMIN") return { ok: false, message: "Solo el Super Admin puede cambiar la configuración." };
-  const rate = Number(input.usdToMxnRate);
-  if (!(rate >= 5 && rate <= 50)) return { ok: false, message: "El tipo de cambio debe estar entre 5 y 50 MXN por USD." };
-  const intIn = (v: number, min: number, max: number) => Number.isInteger(v) && v >= min && v <= max;
-  if (!intIn(input.escrowFeeBps, 0, 3000) || !intIn(input.qrFeeBps, 0, 3000)) return { ok: false, message: "Las comisiones deben estar entre 0% y 30%." };
-  if (!intIn(input.depositDeadlineHours, 1, 720) || !intIn(input.pickupWindowHours, 1, 2160)) return { ok: false, message: "Revisa los plazos en horas." };
-  if (!intIn(input.qrCheckoutTtlMinutes, 1, 1440)) return { ok: false, message: "La vigencia del QR debe estar entre 1 y 1440 minutos." };
-  if (!(input.minPayoutPesos >= 1)) return { ok: false, message: "El retiro mínimo debe ser al menos $1." };
-
-  const before = await getSettings();
-  await db.systemSettings.update({
-    where: { id: 1 },
-    data: {
-      usdToMxnRate: Math.round(rate * 10000) / 10000,
-      escrowFeeBps: input.escrowFeeBps,
-      qrFeeBps: input.qrFeeBps,
-      depositDeadlineHours: input.depositDeadlineHours,
-      pickupWindowHours: input.pickupWindowHours,
-      qrCheckoutTtlMinutes: input.qrCheckoutTtlMinutes,
-      minPayoutCents: Math.round(input.minPayoutPesos * 100),
-      updatedById: admin.id,
-    },
-  });
-  const repriced = before.usdToMxnRate !== rate ? await recomputeIndexedListings(rate) : 0;
-  refresh();
-  return { ok: true, message: repriced ? `Configuración guardada. ${repriced} publicaciones indexadas a USD se re-preciaron.` : "Configuración guardada." };
-}
-
-export async function runCleanupNow(): Promise<{ ok: boolean; message: string; summary?: CleanupSummary }> {
-  const admin = await getCurrentUser();
-  if (admin.role !== "SUPER_ADMIN") return { ok: false, message: "Solo el Super Admin puede ejecutar el cron." };
-  const summary = await runCleanup("admin");
-  refresh();
-  return { ok: true, message: "Limpieza ejecutada.", summary };
-}
+/* ---------------- Notifications ---------------- */
 
 export async function markNotificationsRead() {
   const user = await getCurrentUser();
@@ -212,12 +46,13 @@ export async function createListing(input: {
   notes: string;
 }): Promise<ActionResult> {
   const user = await getCurrentUser();
+  if (!hasRole(user, SELLER_ROLES)) return { ok: false, message: "Activa tu cuenta de vendedor en tu perfil para publicar." };
   const settings = await getSettings();
   if (!GAMES.includes(input.game as GameId)) return { ok: false, message: "Juego inválido." };
   if (!LANGUAGES.includes(input.language as never)) return { ok: false, message: "Idioma inválido." };
   if (!CONDITIONS.includes(input.condition as never)) return { ok: false, message: "Condición inválida." };
   if (!FINISHES.includes(input.finish as never)) return { ok: false, message: "Acabado inválido." };
-  const store = await db.store.findUnique({ where: { id: input.storeId } });
+  const store = await db.store.findFirst({ where: { id: input.storeId, active: true } });
   if (!store) return { ok: false, message: "Selecciona una tienda de entrega." };
 
   let candidates;
@@ -256,7 +91,7 @@ export async function createListing(input: {
     if (!(indexPct >= 50 && indexPct <= 200)) return { ok: false, message: "El índice debe estar entre 50% y 200%." };
     priceCents = indexedPriceCents(ref, settings.usdToMxnRate, indexPct);
   } else {
-    if (!(input.pricePesos >= 5)) return { ok: false, message: "El precio mínimo es $5 MXN." };
+    if (!(input.pricePesos >= 5 && input.pricePesos <= 1_000_000)) return { ok: false, message: "El precio debe estar entre $5 y $1,000,000 MXN." };
     priceCents = Math.round(input.pricePesos * 100);
   }
 
@@ -271,7 +106,7 @@ export async function createListing(input: {
       indexPct: input.pricingMode === "INDEXED_USD" ? indexPct : 100,
       priceCents,
       quantity: Math.min(Math.max(Math.floor(input.quantity) || 1, 1), 99),
-      notes: input.notes.trim() || null,
+      notes: input.notes.trim().slice(0, 240) || null,
       preferredStoreId: store.id,
     },
   });
@@ -279,76 +114,28 @@ export async function createListing(input: {
   redirect(`/carta/${listing.id}?publicada=1`);
 }
 
-/* ---------------- Escrow orders ---------------- */
-
-export async function purchaseListing(listingId: string, storeId: string): Promise<ActionResult> {
+export async function setListingPaused(listingId: string, paused: boolean): Promise<ActionResult> {
   const user = await getCurrentUser();
-  const settings = await getSettings();
-  const now = new Date();
-  let created: { id: string; code: string; sellerId: string; cardName: string; amountCents: number; storeName: string } | null = null;
-  try {
-    created = await db.$transaction(async (tx) => {
-      const listing = await tx.listing.findFirst({ where: { id: listingId, ...unlockedListingWhere(now) }, include: { catalog: true } });
-      if (!listing) throw new LedgerError("Esta carta está apartada en un QR de mesa o ya no existe.");
-      if (listing.status !== "ACTIVE" || listing.quantity < 1) throw new LedgerError("Esta carta ya no está disponible.");
-      if (listing.sellerId === user.id) throw new LedgerError("No puedes comprar tu propia publicación.");
-      const store = await tx.store.findUnique({ where: { id: storeId } });
-      if (!store) throw new LedgerError("Selecciona una tienda afiliada.");
-
-      const remaining = listing.quantity - 1;
-      await tx.listing.update({ where: { id: listing.id }, data: { quantity: remaining, status: remaining === 0 ? "SOLD" : "ACTIVE" } });
-      const order = await tx.order.create({
-        data: {
-          code: orderCode(),
-          listingId: listing.id,
-          buyerId: user.id,
-          sellerId: listing.sellerId,
-          storeId: store.id,
-          amountCents: listing.priceCents,
-          feeRateBps: settings.escrowFeeBps,
-          feeCents: feeFor(listing.priceCents, settings.escrowFeeBps),
-          status: "ESCROW_HELD",
-          depositCode: depositCode(),
-          pickupCode: pickupCode(),
-          pickupPin: randomPin(),
-          depositDueAt: new Date(now.getTime() + settings.depositDeadlineHours * HOUR),
-        },
-      });
-      await postLedgerEntryForUser(tx, user.id, {
-        amountCents: -listing.priceCents,
-        type: "ESCROW_HOLD",
-        description: `Compra ${listing.catalog.name} retenida en Escrow`,
-        orderId: order.id,
-      });
-      return { id: order.id, code: order.code, sellerId: listing.sellerId, cardName: listing.catalog.name, amountCents: listing.priceCents, storeName: store.name };
-    });
-  } catch (error) {
-    return failure(error);
-  }
-  await notifications.notify([
-    {
-      userId: created.sellerId,
-      event: "ORDER_PAID",
-      title: "¡Vendiste una carta!",
-      body: `${user.name} compró ${created.cardName} por ${formatMXN(created.amountCents)}. Deposítala en ${created.storeName} antes de ${settings.depositDeadlineHours} h.`,
-      href: `/pedidos/${created.id}`,
-      data: { orderCode: created.code },
-    },
-  ]);
-  revalidatePath("/", "layout");
-  redirect(`/pedidos/${created.id}?nueva=1`);
+  const updated = await db.listing.updateMany({
+    where: { id: listingId, sellerId: user.id, status: paused ? "ACTIVE" : "PAUSED" },
+    data: { status: paused ? "PAUSED" : "ACTIVE" },
+  });
+  if (updated.count !== 1) return { ok: false, message: "No se pudo actualizar la publicación." };
+  refresh();
+  return { ok: true, message: paused ? "Publicación pausada." : "Publicación reactivada." };
 }
 
-async function assertCounterAccess() {
+/* ---------------- Counter (store staff) ---------------- */
+
+async function counterUser() {
   const user = await getCurrentUser();
-  if (user.role !== "STORE_STAFF" && user.role !== "SUPER_ADMIN") {
-    return { user, error: "Solo el staff de tienda o el Super Admin pueden usar el mostrador." };
-  }
+  if (!hasRole(user, COUNTER_ROLES)) return { user, error: "Solo el staff de tienda o el Super Admin pueden usar el mostrador." };
+  if (user.role === "STORE_STAFF" && !user.storeId) return { user, error: "Tu cuenta de staff no está vinculada a ninguna tienda." };
   return { user, error: null as string | null };
 }
 
 export async function lookupCounterCode(raw: string) {
-  const { user, error } = await assertCounterAccess();
+  const { user, error } = await counterUser();
   if (error) return { ok: false as const, message: error };
   const code = parseScannedCode(raw);
   const order = await db.order.findFirst({
@@ -369,6 +156,7 @@ export async function lookupCounterCode(raw: string) {
       status: order.status,
       releaseReason: order.releaseReason,
       pickedUp: Boolean(order.pickedUpAt),
+      quantity: order.quantity,
       game: order.listing.catalog.game,
       cardName: order.listing.catalog.name,
       setName: order.listing.catalog.setName,
@@ -379,15 +167,15 @@ export async function lookupCounterCode(raw: string) {
       amountCents: order.amountCents,
       feeCents: order.feeCents,
       feeRateBps: order.feeRateBps,
-      buyerName: order.buyer.name,
-      sellerName: order.seller.name,
+      buyerName: order.buyer.name ?? order.buyer.email ?? "Comprador",
+      sellerName: order.seller.name ?? order.seller.email ?? "Vendedor",
       storeName: order.store?.name ?? "",
     },
   };
 }
 
 export async function confirmDeposit(orderId: string): Promise<ActionResult> {
-  const { user, error } = await assertCounterAccess();
+  const { user, error } = await counterUser();
   if (error) return { ok: false, message: error };
   const order = await db.order.findUnique({ where: { id: orderId }, include: { listing: { include: { catalog: true } }, store: true } });
   if (!order) return { ok: false, message: "Pedido no encontrado." };
@@ -409,12 +197,13 @@ export async function confirmDeposit(orderId: string): Promise<ActionResult> {
 }
 
 export async function confirmPickup(orderId: string, pin: string): Promise<ActionResult> {
-  const { user, error } = await assertCounterAccess();
+  const { user, error } = await counterUser();
   if (error) return { ok: false, message: error };
+  const settings = await getSettings();
   const outbox: NotificationInput[] = [];
   try {
     const message = await db.$transaction(async (tx) => {
-      const order = await tx.order.findUnique({ where: { id: orderId }, include: { listing: { include: { catalog: true } } } });
+      const order = await tx.order.findUnique({ where: { id: orderId }, include: { listing: { include: { catalog: true } }, seller: true } });
       if (!order) throw new LedgerError("Pedido no encontrado.");
       if (user.role === "STORE_STAFF" && order.storeId !== user.storeId) throw new LedgerError("Este pedido pertenece a otra tienda.");
       if (order.status === "ESCROW_HELD") throw new LedgerError("El vendedor aún no deposita la carta en tienda.");
@@ -427,17 +216,19 @@ export async function confirmPickup(orderId: string, pin: string): Promise<Actio
       }
       if (order.status !== "READY_FOR_PICKUP") throw new LedgerError("Este pedido ya fue cerrado.");
 
+      const tax = withholdingFor(order.amountCents, order.seller, settings);
       const claimed = await tx.order.updateMany({
         where: { id: order.id, status: "READY_FOR_PICKUP" },
-        data: { status: "COMPLETED", releaseReason: "PICKUP_PIN", completedAt: new Date(), pickedUpAt: new Date() },
+        data: { status: "COMPLETED", releaseReason: "PICKUP_PIN", completedAt: new Date(), pickedUpAt: new Date(), taxWithheldCents: tax.totalCents },
       });
       if (claimed.count !== 1) throw new LedgerError("Este pedido ya fue cerrado.");
-      const payout = order.amountCents - order.feeCents;
+      const payout = order.amountCents - order.feeCents - tax.totalCents;
       await postLedgerEntryForUser(tx, order.sellerId, {
         amountCents: payout,
         type: "SALE_PAYOUT",
-        description: `Venta ${order.listing.catalog.name} liberada (−${order.feeRateBps / 100}% comisión)`,
+        description: `Venta ${order.listing.catalog.name} liberada (−${order.feeRateBps / 100}% comisión${tax.totalCents ? `, −${formatMXN(tax.totalCents)} retención` : ""})`,
         orderId: order.id,
+        taxWithheldCents: tax.totalCents,
       });
       outbox.push({
         userId: order.sellerId,
@@ -470,7 +261,8 @@ export async function cancelOrder(orderId: string): Promise<ActionResult> {
         data: { status: "CANCELLED", cancelReason: user.role === "SUPER_ADMIN" ? "Cancelado por administración" : "Cancelado por el comprador" },
       });
       if (claimed.count !== 1) throw new LedgerError("El pedido ya está cerrado.");
-      await tx.listing.update({ where: { id: o.listingId }, data: { quantity: { increment: 1 }, status: "ACTIVE" } });
+      await tx.listing.update({ where: { id: o.listingId }, data: { quantity: { increment: o.quantity } } });
+      await tx.listing.updateMany({ where: { id: o.listingId, status: "SOLD" }, data: { status: "ACTIVE" } });
       await postLedgerEntryForUser(tx, o.buyerId, { amountCents: o.amountCents, type: "ESCROW_REFUND", description: `Reembolso Escrow ${o.listing.catalog.name}`, orderId: o.id });
       return o;
     });
@@ -484,7 +276,7 @@ export async function cancelOrder(orderId: string): Promise<ActionResult> {
       },
     ]);
     refresh();
-    return { ok: true, message: "Pedido cancelado y Escrow reembolsado." };
+    return { ok: true, message: "Pedido cancelado. El Escrow se reembolsó a la Wallet del comprador." };
   } catch (error) {
     return failure(error);
   }
@@ -494,6 +286,7 @@ export async function cancelOrder(orderId: string): Promise<ActionResult> {
 
 export async function createQrCheckout(listingIds: string[]): Promise<ActionResult> {
   const user = await getCurrentUser();
+  if (!hasRole(user, SELLER_ROLES)) return { ok: false, message: "Activa tu cuenta de vendedor para usar la carpeta." };
   const settings = await getSettings();
   const now = new Date();
   let code: string;
@@ -540,13 +333,17 @@ export async function cancelQrCheckout(code: string) {
 export async function payQrCheckout(code: string, checklist: string[]): Promise<ActionResult> {
   const user = await getCurrentUser();
   if (checklist.length < 4) return { ok: false, message: "Completa el checklist de verificación física antes de pagar." };
+  const settings = await getSettings();
   const now = new Date();
   try {
     const result = await db.$transaction(async (tx) => {
-      const checkout = await tx.qrCheckout.findUnique({ where: { code }, include: { items: { include: { listing: { include: { catalog: true } } } } } });
+      const checkout = await tx.qrCheckout.findUnique({
+        where: { code },
+        include: { seller: true, items: { include: { listing: { include: { catalog: true } } } } },
+      });
       if (!checkout || checkout.status !== "OPEN") throw new LedgerError("Este QR ya no está activo.");
       if (checkout.expiresAt <= now) throw new LedgerError("Este QR expiró. Pide al vendedor que genere uno nuevo.");
-      if (checkout.sellerId === user.id) throw new LedgerError("Cambia a otro usuario (comprador) para pagar este QR.");
+      if (checkout.sellerId === user.id) throw new LedgerError("No puedes pagar tu propio QR.");
       const unavailable = checkout.items.find((i) => i.listing.status !== "ACTIVE" || i.listing.quantity < 1 || i.listing.lockedByCheckoutId !== checkout.id);
       if (unavailable) throw new LedgerError(`${unavailable.listing.catalog.name} ya no está disponible.`);
 
@@ -554,6 +351,7 @@ export async function payQrCheckout(code: string, checklist: string[]): Promise<
       if (claimed.count !== 1) throw new LedgerError("Este QR ya fue pagado.");
 
       let feeTotal = 0;
+      let taxTotal = 0;
       for (const item of checkout.items) {
         const remaining = item.listing.quantity - 1;
         await tx.listing.update({
@@ -561,7 +359,9 @@ export async function payQrCheckout(code: string, checklist: string[]): Promise<
           data: { quantity: remaining, status: remaining === 0 ? "SOLD" : "ACTIVE", lockedByCheckoutId: null },
         });
         const fee = feeFor(item.priceCents, checkout.feeRateBps);
+        const tax = withholdingFor(item.priceCents, checkout.seller, settings).totalCents;
         feeTotal += fee;
+        taxTotal += tax;
         await tx.order.create({
           data: {
             code: orderCode(),
@@ -573,6 +373,7 @@ export async function payQrCheckout(code: string, checklist: string[]): Promise<
             amountCents: item.priceCents,
             feeRateBps: checkout.feeRateBps,
             feeCents: fee,
+            taxWithheldCents: tax,
             status: "COMPLETED",
             releaseReason: "QR_CHECKOUT",
             completedAt: now,
@@ -587,12 +388,13 @@ export async function payQrCheckout(code: string, checklist: string[]): Promise<
         description: `Compra en mesa ${checkout.code} (${checkout.items.length} cartas)`,
         qrCheckoutId: checkout.id,
       });
-      const payout = checkout.subtotalCents - feeTotal;
+      const payout = checkout.subtotalCents - feeTotal - taxTotal;
       await postLedgerEntryForUser(tx, checkout.sellerId, {
         amountCents: payout,
         type: "QR_SALE",
-        description: `Venta en mesa ${checkout.code} (−${checkout.feeRateBps / 100}% comisión)`,
+        description: `Venta en mesa ${checkout.code} (−${checkout.feeRateBps / 100}% comisión${taxTotal ? `, −${formatMXN(taxTotal)} retención` : ""})`,
         qrCheckoutId: checkout.id,
+        taxWithheldCents: taxTotal,
       });
       return { sellerId: checkout.sellerId, payout, count: checkout.items.length };
     });
@@ -601,7 +403,7 @@ export async function payQrCheckout(code: string, checklist: string[]): Promise<
         userId: result.sellerId,
         event: "QR_CHECKOUT_PAID",
         title: "Pago en mesa recibido",
-        body: `${user.name} pagó ${result.count} cartas del QR ${code}. Recibiste ${formatMXN(result.payout)}.`,
+        body: `${user.name ?? "Un comprador"} pagó ${result.count} cartas del QR ${code}. Recibiste ${formatMXN(result.payout)}.`,
         href: `/carpeta/${code}`,
       },
     ]);

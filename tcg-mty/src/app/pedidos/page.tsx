@@ -30,7 +30,7 @@ async function Orders({ searchParams }: PageProps<"/pedidos">) {
 
   return (
     <div>
-      <PageHeader eyebrow={user.name} title="Mis pedidos" description="Compras protegidas con Escrow y ventas pendientes de depositar en tienda." />
+      <PageHeader eyebrow={user.name ?? user.email ?? undefined} title="Mis pedidos" description="Compras protegidas con Escrow y ventas pendientes de depositar en tienda." />
 
       <div className="mb-5 flex max-w-sm rounded-xl border border-line bg-panel p-1">
         <Link href="/pedidos" className={tabCls(tab === "compras")}>

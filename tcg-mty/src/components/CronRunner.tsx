@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Loader2, Play } from "lucide-react";
-import { runCleanupNow } from "@/lib/actions";
+import { runCleanupNow } from "@/lib/admin-actions";
 import type { CleanupSummary } from "@/lib/cleanup";
 import { btn } from "@/components/ui";
 
@@ -26,6 +26,7 @@ export function CronRunner({ depositHours, pickupHours }: { depositHours: number
         <li>• Cancela y reembolsa pedidos sin depósito tras {depositHours} h.</li>
         <li>• Libera el Escrow al vendedor si nadie recoge en {Math.round(pickupHours / 24)} días.</li>
         <li>• Expira QR de mesa vencidos y desbloquea sus cartas.</li>
+        <li>• Expira compras sin pago, libera las cartas y devuelve el saldo aplicado.</li>
         <li>• Dispara eventos al NotificationService (in-app, WhatsApp, Push).</li>
       </ul>
       <button type="button" onClick={run} disabled={pending} className={btn.secondary}>
@@ -44,6 +45,9 @@ export function CronRunner({ depositHours, pickupHours }: { depositHours: number
           </p>
           <p>
             <b>{summary.expiredCheckouts.length}</b> QR expirados, <b>{summary.unlockedListings}</b> cartas desbloqueadas
+          </p>
+          <p>
+            <b>{summary.expiredPurchases.length}</b> compras sin pago expiradas
           </p>
           {summary.errors.length > 0 && <p className="mt-1 text-rose-300">{summary.errors.join(" · ")}</p>}
         </div>

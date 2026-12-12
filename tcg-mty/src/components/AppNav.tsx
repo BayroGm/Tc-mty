@@ -3,7 +3,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpenCheck, Compass, LayoutDashboard, Package, PlusCircle, ScanLine, Wallet } from "lucide-react";
+import { BookOpenCheck, Compass, LayoutDashboard, Package, PlusCircle, ScanLine, Users, Wallet } from "lucide-react";
 
 const PRIMARY = [
   { href: "/", label: "Explorar", icon: Compass },
@@ -14,33 +14,36 @@ const PRIMARY = [
 ];
 
 const OPS = [
-  { href: "/mostrador", label: "Mostrador tienda", icon: ScanLine },
-  { href: "/admin", label: "Super Admin", icon: LayoutDashboard },
+  { href: "/mostrador", label: "Mostrador tienda", icon: ScanLine, roles: ["STORE_STAFF", "SUPER_ADMIN"] },
+  { href: "/admin", label: "Super Admin", icon: LayoutDashboard, roles: ["SUPER_ADMIN"] },
+  { href: "/admin/usuarios", label: "Usuarios y roles", icon: Users, roles: ["SUPER_ADMIN"] },
 ];
 
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/" || pathname.startsWith("/carta");
   if (href === "/carpeta") return pathname.startsWith("/carpeta") || pathname.startsWith("/checkout");
+  if (href === "/admin") return pathname === "/admin";
   return pathname.startsWith(href);
 }
 
-export function AppNav() {
+export function AppNav({ role }: { role: string | null }) {
   return (
-    <Suspense fallback={<NavShell pathname="" />}>
-      <NavWithPath />
+    <Suspense fallback={<NavShell pathname="" role={role} />}>
+      <NavWithPath role={role} />
     </Suspense>
   );
 }
 
-function NavWithPath() {
-  return <NavShell pathname={usePathname()} />;
+function NavWithPath({ role }: { role: string | null }) {
+  return <NavShell pathname={usePathname()} role={role} />;
 }
 
-function NavShell({ pathname }: { pathname: string }) {
+function NavShell({ pathname, role }: { pathname: string; role: string | null }) {
+  const ops = OPS.filter((item) => role !== null && item.roles.includes(role));
 
   return (
     <>
-      <aside className="sticky top-11 hidden h-[calc(100vh-2.75rem)] w-60 shrink-0 flex-col border-r border-line px-4 py-6 lg:flex">
+      <aside className="sticky top-12 hidden h-[calc(100vh-3rem)] w-60 shrink-0 flex-col border-r border-line px-4 py-6 lg:flex">
         <Link href="/" className="mb-8 flex items-center gap-2.5 px-2">
           <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-gold to-mana text-sm font-black text-ink">MTY</span>
           <span className="leading-tight">
@@ -53,14 +56,18 @@ function NavShell({ pathname }: { pathname: string }) {
             <NavLink key={item.href} {...item} active={isActive(pathname, item.href)} />
           ))}
         </nav>
-        <p className="mt-8 mb-2 px-3 text-[11px] font-semibold tracking-wider text-white/35 uppercase">Operación</p>
-        <nav className="flex flex-col gap-1">
-          {OPS.map((item) => (
-            <NavLink key={item.href} {...item} active={isActive(pathname, item.href)} />
-          ))}
-        </nav>
+        {ops.length > 0 && (
+          <>
+            <p className="mt-8 mb-2 px-3 text-[11px] font-semibold tracking-wider text-white/35 uppercase">Operación</p>
+            <nav className="flex flex-col gap-1">
+              {ops.map((item) => (
+                <NavLink key={item.href} href={item.href} label={item.label} icon={item.icon} active={isActive(pathname, item.href)} />
+              ))}
+            </nav>
+          </>
+        )}
         <div className="mt-auto rounded-xl border border-line bg-panel p-3 text-[11px] leading-relaxed text-white/50">
-          Fase 0 · Prototipo local. Pagos y Escrow simulados con saldo ficticio.
+          Pagos con Mercado Pago · Escrow liberado solo al validar el PIN en tienda.
         </div>
       </aside>
 

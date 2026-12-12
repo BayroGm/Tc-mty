@@ -13,7 +13,9 @@ export type NotificationEvent =
   | "QR_CHECKOUT_EXPIRED"
   | "PAYOUT_REQUESTED"
   | "PAYOUT_PAID"
-  | "PAYOUT_REJECTED";
+  | "PAYOUT_REJECTED"
+  | "PAYMENT_APPROVED"
+  | "PAYMENT_REFUNDED";
 
 export type NotificationInput = {
   userId: string;
@@ -24,7 +26,7 @@ export type NotificationInput = {
   data?: Record<string, string | number | boolean | null>;
 };
 
-type Recipient = { id: string; name: string; phone: string | null; notifyWhatsApp: boolean };
+type Recipient = { id: string; name: string | null; phone: string | null; notifyWhatsApp: boolean };
 
 export type OutgoingNotification = NotificationInput & { id: string; recipient: Recipient };
 
@@ -39,7 +41,7 @@ class ConsoleChannel implements NotificationChannel {
   readonly name = "console";
   async deliver(n: OutgoingNotification): Promise<DeliveryResult> {
     if (process.env.NODE_ENV === "production") return { status: "skipped", detail: "solo desarrollo" };
-    console.info(`[notify] ${n.event} → ${n.recipient.name}: ${n.title} · ${n.body}`);
+    console.info(`[notify] ${n.event} → ${n.recipient.name ?? n.recipient.id}: ${n.title} · ${n.body}`);
     return { status: "sent" };
   }
 }
