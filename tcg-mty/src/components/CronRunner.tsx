@@ -27,6 +27,7 @@ export function CronRunner({ depositHours, pickupHours }: { depositHours: number
         <li>• Libera el Escrow al vendedor si nadie recoge en {Math.round(pickupHours / 24)} días.</li>
         <li>• Expira QR de mesa vencidos y desbloquea sus cartas.</li>
         <li>• Expira compras sin pago, libera las cartas y devuelve el saldo aplicado.</li>
+        <li>• Marca como EXPIRED las ofertas y contraofertas sin respuesta en 24 h.</li>
         <li>• Dispara eventos al NotificationService (in-app, WhatsApp, Push).</li>
       </ul>
       <button type="button" onClick={run} disabled={pending} className={btn.secondary}>
@@ -47,7 +48,7 @@ export function CronRunner({ depositHours, pickupHours }: { depositHours: number
             <b>{summary.expiredCheckouts.length}</b> QR expirados, <b>{summary.unlockedListings}</b> cartas desbloqueadas
           </p>
           <p>
-            <b>{summary.expiredPurchases.length}</b> compras sin pago expiradas
+            <b>{summary.expiredPurchases.length}</b> compras sin pago expiradas · <b>{summary.expiredOffers.length}</b> ofertas expiradas
           </p>
           {summary.errors.length > 0 && <p className="mt-1 text-rose-300">{summary.errors.join(" · ")}</p>}
         </div>

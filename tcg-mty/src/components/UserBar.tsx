@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bell, LogIn, LogOut, ShoppingCart, User, Wallet } from "lucide-react";
+import { Bell, HandCoins, LogIn, LogOut, ShoppingCart, User, Wallet } from "lucide-react";
 import { db } from "@/lib/db";
 import { getOptionalUser } from "@/lib/session";
 import { formatMXN } from "@/lib/config";
@@ -81,6 +81,9 @@ async function SignedIn({ user }: { user: NonNullable<Awaited<ReturnType<typeof 
           </div>
           <Link href="/perfil" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
             <User className="size-4 text-white/50" /> Mi perfil
+          </Link>
+          <Link href="/ofertas" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+            <HandCoins className="size-4 text-white/50" /> Mis ofertas
           </Link>
           <Link href="/wallet" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
             <Wallet className="size-4 text-white/50" /> Wallet · {formatMXN(user.wallet?.balanceCents ?? 0)}

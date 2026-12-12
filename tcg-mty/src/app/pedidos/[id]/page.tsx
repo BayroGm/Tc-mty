@@ -13,6 +13,7 @@ import { PageSkeleton, Panel } from "@/components/ui";
 import { QrCode } from "@/components/QrCode";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { CancelOrderButton } from "@/components/OrderActions";
+import { DisputeEvidenceForm, OrderDisputeForm } from "@/components/OrderDisputeForm";
 
 export default function OrderPage(props: PageProps<"/pedidos/[id]">) {
   return (
@@ -27,7 +28,7 @@ const fmtDate = (d: Date | null) =>
 
 async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">) {
   const [{ id }, sp, user] = await Promise.all([params, searchParams, getCurrentUser()]);
-  const order = await db.order.findUnique({ where: { id }, include: { listing: { include: { catalog: true } }, store: true, buyer: true, seller: true } });
+  const order = await db.order.findUnique({ where: { id }, include: { listing: { include: { catalog: true } }, store: true, buyer: true, seller: true, disputes: { orderBy: { createdAt: "desc" }, take: 1 } } });
   if (!order) notFound();
 
   const isBuyer = order.buyerId === user.id;
@@ -95,6 +96,18 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
           <span>
             Plazo para depositar en tienda: <Countdown to={order.depositDueAt.toISOString()} />. Si vence, el pedido se cancela y se reembolsa al comprador automáticamente.
           </span>
+        </div>
+      )}
+      {order.status === "DISPUTED" && (
+        <div className="mb-4 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] px-4 py-3 text-sm text-amber-100">
+          <p className="font-semibold">Pedido en disputa · pago congelado en Escrow</p>
+          <p className="mt-0.5 text-amber-100/75">El equipo de TCG MTY revisará la evidencia y notificará la resolución. No se entrega ni se libera dinero mientras tanto.</p>
+          {order.disputes[0] && (isBuyer || isSeller) && <DisputeEvidenceForm disputeId={order.disputes[0].id} />}
+        </div>
+      )}
+      {order.refundedCents > 0 && order.status === "COMPLETED" && (
+        <div className="mb-4 rounded-xl border border-line bg-white/[0.03] px-4 py-2.5 text-sm text-white/70">
+          Disputa resuelta con reembolso parcial de {formatMXN(order.refundedCents)} al comprador.
         </div>
       )}
       {order.status === "CANCELLED" && order.cancelReason && (
@@ -216,6 +229,7 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
             </p>
           </Panel>
           {order.status === "ESCROW_HELD" && (isBuyer || user.role === "SUPER_ADMIN") && <CancelOrderButton orderId={order.id} />}
+          {order.channel === "ONLINE" && isBuyer && (order.status === "ESCROW_HELD" || order.status === "READY_FOR_PICKUP") && <OrderDisputeForm orderId={order.id} />}
         </div>
       </div>
     </div>

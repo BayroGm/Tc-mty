@@ -11,7 +11,6 @@ import { GameBadge, OrderStatusBadge } from "@/components/CardBadges";
 import { AdminSettingsForm } from "@/components/AdminSettingsForm";
 import { PayoutDecision } from "@/components/PayoutDecision";
 import { CronRunner } from "@/components/CronRunner";
-import { DisputeResolver } from "@/components/DisputeResolver";
 
 export default function AdminPage() {
   return (
@@ -253,7 +252,17 @@ async function Admin() {
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Panel className="p-4">
-          <p className="mb-3 text-xs font-semibold tracking-wider text-white/40 uppercase">Disputas abiertas</p>
+          <p className="mb-3 flex items-center justify-between text-xs font-semibold tracking-wider text-white/40 uppercase">
+            Disputas abiertas
+            <span className="flex gap-3 tracking-normal normal-case">
+              <Link href="/admin/disputes" className="text-gold hover:underline">
+                Consola de disputas
+              </Link>
+              <a href="/api/admin/export-csv" className="text-gold hover:underline">
+                Exportar CSV contable
+              </a>
+            </span>
+          </p>
           {disputes.length === 0 ? (
             <p className="text-sm text-white/45">Sin disputas abiertas.</p>
           ) : (
@@ -264,7 +273,9 @@ async function Admin() {
                   <p className="mt-0.5 text-[11px] text-white/45">
                     {d.payment ? `Pago ${d.payment.externalPaymentId ?? d.payment.id} · ${d.payment.user.email ?? ""}` : d.order ? `Pedido ${d.order.code}` : ""} · {fmt.format(d.createdAt)}
                   </p>
-                  <DisputeResolver disputeId={d.id} status={d.status} />
+                  <Link href={`/admin/disputes#${d.id}`} className="mt-2 inline-block text-xs text-gold hover:underline">
+                    Resolver en consola →
+                  </Link>
                 </li>
               ))}
             </ul>

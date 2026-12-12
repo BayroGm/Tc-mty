@@ -11,6 +11,15 @@ function createClient() {
   return new PrismaClient({ adapter });
 }
 
-export const db = globalForPrisma.prisma ?? createClient();
+function devClient() {
+  const cached = globalForPrisma.prisma;
+  if (cached instanceof PrismaClient) return cached;
+  // After `prisma generate` the hot-reloaded module exports a new PrismaClient class; a client cached from the
+  // previous schema would reject new fields, so close it and build a fresh one.
+  if (cached) void (cached as { $disconnect?: () => Promise<void> }).$disconnect?.().catch(() => undefined);
+  const client = createClient();
+  globalForPrisma.prisma = client;
+  return client;
+}
 
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = db;
+export const db = process.env.NODE_ENV === "production" ? createClient() : devClient();

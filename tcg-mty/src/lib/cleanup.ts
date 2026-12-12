@@ -5,6 +5,7 @@ import { postLedgerEntryForUser } from "@/lib/ledger";
 import { formatMXN } from "@/lib/config";
 import { withholdingFor } from "@/lib/tax";
 import { releaseCheckout } from "@/lib/checkout";
+import { expireOffers } from "@/lib/offers";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 
 export type CleanupSummary = {
@@ -13,6 +14,7 @@ export type CleanupSummary = {
   autoReleasedOrders: string[];
   expiredCheckouts: string[];
   expiredPurchases: string[];
+  expiredOffers: string[];
   unlockedListings: number;
   errors: string[];
 };
@@ -28,7 +30,7 @@ const HOUR = 3600_000;
 export async function runCleanup(trigger: "cron" | "admin", now = new Date()): Promise<CleanupSummary> {
   const settings = await getSettings();
   const run = await db.cronRun.create({ data: { job: "cleanup", trigger } });
-  const summary: CleanupSummary = { ranAt: now.toISOString(), expiredOrders: [], autoReleasedOrders: [], expiredCheckouts: [], expiredPurchases: [], unlockedListings: 0, errors: [] };
+  const summary: CleanupSummary = { ranAt: now.toISOString(), expiredOrders: [], autoReleasedOrders: [], expiredCheckouts: [], expiredPurchases: [], expiredOffers: [], unlockedListings: 0, errors: [] };
   const outbox: NotificationInput[] = [];
 
   try {
@@ -157,6 +159,14 @@ export async function runCleanup(trigger: "cron" | "admin", now = new Date()): P
       } catch (error) {
         summary.errors.push(`${checkout.code}: ${error instanceof Error ? error.message : "error"}`);
       }
+    }
+
+    try {
+      const offers = await expireOffers(now);
+      summary.expiredOffers = offers.expired;
+      outbox.push(...offers.outbox);
+    } catch (error) {
+      summary.errors.push(`ofertas: ${error instanceof Error ? error.message : "error"}`);
     }
 
     const stalePurchases = await db.checkout.findMany({ where: { status: "PENDING_PAYMENT", expiresAt: { lte: now } } });

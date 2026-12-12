@@ -4,10 +4,10 @@ import { refresh } from "next/cache";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { LedgerError, postLedgerEntryForUser } from "@/lib/ledger";
-import { finalizeCheckout, releaseCheckout, reserveListing } from "@/lib/checkout";
+import { LedgerError } from "@/lib/ledger";
+import { ensureCheckoutPayment, openCheckout, releaseCheckout } from "@/lib/checkout";
 import { unlockedListingWhere } from "@/lib/listings";
-import { notifications, type NotificationInput } from "@/lib/notifications";
+import { notifications } from "@/lib/notifications";
 import { MP_MIN_CHARGE_CENTS, createPreference, paymentsEnabled } from "@/lib/payments/mercadopago";
 import { formatMXN } from "@/lib/config";
 
@@ -81,7 +81,6 @@ export async function startCheckout(input: { useWallet: boolean }): Promise<Cart
   const cart = await db.cartItem.findMany({ where: { userId: user.id }, include: { listing: { include: { catalog: true } } } });
   if (cart.length === 0) return { ok: false, message: "Tu carrito está vacío." };
 
-  const now = new Date();
   for (const item of cart) {
     if (item.listing.sellerId === user.id) return { ok: false, message: `No puedes comprar tu propia publicación (${item.listing.catalog.name}).` };
   }
@@ -94,64 +93,35 @@ export async function startCheckout(input: { useWallet: boolean }): Promise<Cart
     return { ok: false, message: `El cargo mínimo con Mercado Pago es ${formatMXN(MP_MIN_CHARGE_CENTS)}. Usa más saldo o agrega más cartas.` };
   }
 
-  let checkoutId: string;
-  let paymentId: string | null = null;
-  const outbox: NotificationInput[] = [];
+  let opened: Awaited<ReturnType<typeof openCheckout>>;
   try {
-    ({ checkoutId, paymentId } = await db.$transaction(async (tx) => {
-      for (const item of cart) await reserveListing(tx, item.listingId, item.quantity);
-      const checkout = await tx.checkout.create({
-        data: {
-          buyerId: user.id,
-          totalCents: total,
-          walletAppliedCents: walletApplied,
-          externalCents: external,
-          expiresAt: new Date(now.getTime() + settings.checkoutTtlMinutes * 60_000),
-          items: {
-            create: cart.map((i) => ({ listingId: i.listingId, storeId: i.listing.preferredStoreId, quantity: i.quantity, unitPriceCents: i.listing.priceCents })),
-          },
-        },
+    opened = await db.$transaction(async (tx) => {
+      const result = await openCheckout(tx, {
+        buyerId: user.id,
+        lines: cart.map((i) => ({ listingId: i.listingId, storeId: i.listing.preferredStoreId, quantity: i.quantity, unitPriceCents: i.listing.priceCents })),
+        walletAppliedCents: walletApplied,
+        settings,
+        description: "Compra",
       });
-      if (walletApplied > 0) {
-        await postLedgerEntryForUser(tx, user.id, {
-          amountCents: -walletApplied,
-          type: "ESCROW_HOLD",
-          description: external > 0 ? "Saldo aplicado a compra (pendiente de pago)" : "Compra retenida en Escrow",
-          checkoutId: checkout.id,
-        });
-      }
       await tx.cartItem.deleteMany({ where: { userId: user.id, listingId: { in: cart.map((i) => i.listingId) } } });
-      if (external === 0) {
-        outbox.push(...(await finalizeCheckout(tx, checkout.id, settings)));
-        return { checkoutId: checkout.id, paymentId: null };
-      }
-      const payment = await tx.payment.create({ data: { userId: user.id, purpose: "CHECKOUT", amountCents: external, checkoutId: checkout.id } });
-      return { checkoutId: checkout.id, paymentId: payment.id };
-    }));
+      return result;
+    });
   } catch (error) {
     if (error instanceof LedgerError) return { ok: false, message: error.message };
     throw error;
   }
 
-  if (!paymentId) {
-    await notifications.notify(outbox);
+  if (!opened.paymentId) {
+    await notifications.notify(opened.outbox);
     refresh();
     return { ok: true, message: "Compra pagada con tu saldo.", redirectUrl: "/pedidos?nueva=1" };
   }
 
   try {
-    const checkout = await db.checkout.findUniqueOrThrow({ where: { id: checkoutId } });
-    const pref = await createPreference({
-      paymentId,
-      title: `TCG MTY · Compra de ${cart.reduce((s, i) => s + i.quantity, 0)} cartas`,
-      amountCents: external,
-      payerEmail: user.email,
-      expiresAt: checkout.expiresAt,
-    });
-    await db.payment.update({ where: { id: paymentId }, data: { preferenceId: pref.preferenceId, initPoint: pref.initPoint } });
-    return { ok: true, message: "Redirigiendo a Mercado Pago…", redirectUrl: pref.initPoint };
+    const pay = await ensureCheckoutPayment(opened.checkoutId, user, `TCG MTY · Compra de ${cart.reduce((s, i) => s + i.quantity, 0)} cartas`);
+    return { ok: true, message: "Redirigiendo a Mercado Pago…", redirectUrl: pay.initPoint };
   } catch (error) {
-    await db.$transaction((tx) => releaseCheckout(tx, checkoutId, "CANCELLED"));
+    await db.$transaction((tx) => releaseCheckout(tx, opened.checkoutId, "CANCELLED"));
     console.error("[checkout] preference error", error);
     return { ok: false, message: "No pudimos iniciar el pago con Mercado Pago. Tu saldo y las cartas se liberaron; intenta de nuevo." };
   }

@@ -9,6 +9,7 @@ import { recomputeIndexedListings } from "@/lib/listings";
 import { notifications } from "@/lib/notifications";
 import { runCleanup, type CleanupSummary } from "@/lib/cleanup";
 import { formatMXN } from "@/lib/config";
+import { resolveDispute as resolveDisputeCore } from "@/lib/disputes";
 
 export type AdminResult = { ok: boolean; message: string };
 
@@ -165,15 +166,27 @@ export async function setUserSuspended(userId: string, suspended: boolean) {
   });
 }
 
-export async function resolveDispute(disputeId: string, status: "UNDER_REVIEW" | "RESOLVED_BUYER" | "RESOLVED_SELLER" | "CLOSED", resolution: string) {
-  return guarded(async () => {
-    const text = resolution.trim();
-    if (status !== "UNDER_REVIEW" && text.length < 5) throw new LedgerError("Describe la resolución.");
-    await db.dispute.update({
-      where: { id: disputeId },
-      data: { status, resolution: text || null, resolvedAt: status === "UNDER_REVIEW" ? null : new Date() },
-    });
+export async function resolveDisputeAction(disputeId: string, input: { type: "RELEASE_SELLER" | "REFUND_BUYER" | "PARTIAL_REFUND" | "NO_ACTION"; refundPesos?: number; note: string }) {
+  return guarded(async (admin) => {
+    const resolution =
+      input.type === "PARTIAL_REFUND" ? { type: "PARTIAL_REFUND" as const, refundCents: Math.round((input.refundPesos ?? 0) * 100) } : { type: input.type };
+    const result = await resolveDisputeCore(admin, disputeId, resolution, input.note);
     refresh();
-    return { ok: true, message: "Disputa actualizada." };
+    return {
+      ok: true,
+      message:
+        input.type === "NO_ACTION"
+          ? "Disputa cerrada sin movimientos."
+          : `Disputa resuelta: ${formatMXN(result.refund)} reembolsados al comprador, ${formatMXN(result.released)} liberados al vendedor.`,
+    };
+  });
+}
+
+export async function markDisputeUnderReview(disputeId: string) {
+  return guarded(async () => {
+    const updated = await db.dispute.updateMany({ where: { id: disputeId, status: "OPEN" }, data: { status: "UNDER_REVIEW" } });
+    if (updated.count !== 1) throw new LedgerError("La disputa ya no está abierta.");
+    refresh();
+    return { ok: true, message: "Disputa marcada en revisión." };
   });
 }

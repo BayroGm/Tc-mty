@@ -61,6 +61,29 @@ type ScryfallCard = {
   prices: { usd: string | null; usd_foil: string | null; usd_etched: string | null };
 };
 
+function scryfallToCandidate(c: ScryfallCard): CatalogCandidate | null {
+  const image = c.image_uris?.normal ?? c.card_faces?.[0]?.image_uris?.normal;
+  if (!image) return null;
+  const fin = c.finishes ?? ["nonfoil"];
+  const finishes: ("NORMAL" | "FOIL")[] = [];
+  if (fin.includes("nonfoil")) finishes.push("NORMAL");
+  if (fin.includes("foil") || fin.includes("etched")) finishes.push("FOIL");
+  return {
+    game: "MTG",
+    externalId: c.id,
+    name: c.name,
+    setCode: c.set.toUpperCase(),
+    setName: c.set_name,
+    collectorNumber: c.collector_number,
+    rarity: c.rarity,
+    imageUrl: image,
+    refPriceUsdCents: usdToCents(c.prices.usd),
+    refPriceFoilUsdCents: usdToCents(c.prices.usd_foil ?? c.prices.usd_etched),
+    finishes: finishes.length ? finishes : ["NORMAL"],
+    metadata: { typeLine: c.type_line ?? null, manaCost: c.mana_cost ?? c.card_faces?.[0]?.mana_cost ?? null, artist: c.artist ?? null },
+  };
+}
+
 const mtg = {
   async autocomplete(q: string) {
     const data = await getJson<{ data: string[] }>(`https://api.scryfall.com/cards/autocomplete?q=${encodeURIComponent(q)}`);
@@ -72,28 +95,8 @@ const mtg = {
       `https://api.scryfall.com/cards/search?q=${encodeURIComponent(query)}&unique=prints&order=released&dir=desc`,
     );
     return (data?.data ?? []).flatMap((c) => {
-      const image = c.image_uris?.normal ?? c.card_faces?.[0]?.image_uris?.normal;
-      if (!image) return [];
-      const fin = c.finishes ?? ["nonfoil"];
-      const finishes: ("NORMAL" | "FOIL")[] = [];
-      if (fin.includes("nonfoil")) finishes.push("NORMAL");
-      if (fin.includes("foil") || fin.includes("etched")) finishes.push("FOIL");
-      return [
-        {
-          game: "MTG" as const,
-          externalId: c.id,
-          name: c.name,
-          setCode: c.set.toUpperCase(),
-          setName: c.set_name,
-          collectorNumber: c.collector_number,
-          rarity: c.rarity,
-          imageUrl: image,
-          refPriceUsdCents: usdToCents(c.prices.usd),
-          refPriceFoilUsdCents: usdToCents(c.prices.usd_foil ?? c.prices.usd_etched),
-          finishes: finishes.length ? finishes : ["NORMAL"],
-          metadata: { typeLine: c.type_line ?? null, manaCost: c.mana_cost ?? c.card_faces?.[0]?.mana_cost ?? null, artist: c.artist ?? null },
-        },
-      ];
+      const candidate = scryfallToCandidate(c);
+      return candidate ? [candidate] : [];
     });
   },
 };
@@ -326,6 +329,25 @@ export async function catalogPrintings(game: GameId, name: string): Promise<Cata
   cacheLife("hours");
   if (!name.trim()) return [];
   return PROVIDERS[game].printings(name);
+}
+
+/**
+ * Exact Magic printing lookup for bulk imports: set + collector number when available, otherwise name + set,
+ * otherwise Scryfall's default printing for the exact name.
+ */
+export async function scryfallLookup(input: { name: string; setCode?: string | null; collectorNumber?: string | null }): Promise<CatalogCandidate | null> {
+  "use cache";
+  cacheLife("hours");
+  const set = input.setCode?.trim().toLowerCase();
+  const number = input.collectorNumber?.trim();
+  if (set && number) {
+    const exact = await getJson<ScryfallCard>(`https://api.scryfall.com/cards/${encodeURIComponent(set)}/${encodeURIComponent(number)}`);
+    if (exact) return scryfallToCandidate(exact);
+  }
+  const name = input.name.trim();
+  if (!name) return null;
+  const named = await getJson<ScryfallCard>(`https://api.scryfall.com/cards/named?exact=${encodeURIComponent(name)}${set ? `&set=${encodeURIComponent(set)}` : ""}`);
+  return named ? scryfallToCandidate(named) : null;
 }
 
 export const METADATA_LABEL: Record<string, string> = {

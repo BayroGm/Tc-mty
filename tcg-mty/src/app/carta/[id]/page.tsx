@@ -12,6 +12,8 @@ import { CardImage } from "@/components/CardImage";
 import { ConditionBadge, FinishBadge, GameBadge, IndexedBadge, LanguageBadge } from "@/components/CardBadges";
 import { Avatar, PageSkeleton, Panel } from "@/components/ui";
 import { AddToCartPanel } from "@/components/AddToCartPanel";
+import { OfferComposer } from "@/components/OfferComposer";
+import { unlockedListingWhere } from "@/lib/listings";
 
 export default function CardPage(props: PageProps<"/carta/[id]">) {
   return (
@@ -39,6 +41,25 @@ async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
       include: { preferredStore: true },
       take: 4,
     });
+
+  const sellerOthers = user && listing.sellerId !== user.id && !listing.officialStoreId
+    ? await db.listing.findMany({
+        where: { sellerId: listing.sellerId, officialStoreId: null, status: "ACTIVE", quantity: { gt: 0 }, id: { not: listing.id }, ...unlockedListingWhere(new Date()) },
+        include: { catalog: true },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      })
+    : [];
+  const toOption = (l: { id: string; catalog: { name: string; setCode: string; imageUrl: string }; condition: string; finish: string; priceCents: number; quantity: number }) => ({
+    id: l.id,
+    name: l.catalog.name,
+    setCode: l.catalog.setCode,
+    imageUrl: l.catalog.imageUrl,
+    condition: l.condition,
+    finish: l.finish,
+    priceCents: l.priceCents,
+    available: l.quantity,
+  });
 
   const card = listing.catalog;
   const locked = listing.lockedByCheckout?.status === "OPEN" && listing.lockedByCheckout.expiresAt > now;
@@ -134,7 +155,11 @@ async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
                 storeAddress={listing.preferredStore.address}
                 signedIn={Boolean(user)}
               />
-            ) : (
+            ) : null}
+            {available && !mine && user && !listing.officialStoreId ? (
+              <OfferComposer primary={toOption(listing)} others={sellerOthers.map(toOption)} sellerName={listing.seller.handle ? `@${listing.seller.handle}` : (listing.seller.name ?? "el vendedor")} />
+            ) : null}
+            {available && !mine ? null : (
               <Panel className="flex gap-2 p-4 text-sm text-white/60">
                 {locked ? (
                   <>

@@ -3,7 +3,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpenCheck, Compass, LayoutDashboard, Package, PlusCircle, ScanLine, Users, Wallet } from "lucide-react";
+import { BookOpenCheck, Compass, Gavel, HandCoins, LayoutDashboard, Package, PlusCircle, ScanLine, Store, Users, Wallet } from "lucide-react";
 
 const PRIMARY = [
   { href: "/", label: "Explorar", icon: Compass },
@@ -14,8 +14,11 @@ const PRIMARY = [
 ];
 
 const OPS = [
+  { href: "/ofertas", label: "Ofertas", icon: HandCoins, roles: ["BUYER", "SELLER", "STORE_STAFF", "SUPER_ADMIN"] },
   { href: "/mostrador", label: "Mostrador tienda", icon: ScanLine, roles: ["STORE_STAFF", "SUPER_ADMIN"] },
+  { href: "/store-dashboard", label: "Portal de tienda", icon: Store, roles: ["STORE_STAFF", "SUPER_ADMIN"] },
   { href: "/admin", label: "Super Admin", icon: LayoutDashboard, roles: ["SUPER_ADMIN"] },
+  { href: "/admin/disputes", label: "Disputas", icon: Gavel, roles: ["SUPER_ADMIN"] },
   { href: "/admin/usuarios", label: "Usuarios y roles", icon: Users, roles: ["SUPER_ADMIN"] },
 ];
 

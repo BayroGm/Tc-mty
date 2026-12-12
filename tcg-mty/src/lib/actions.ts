@@ -10,6 +10,7 @@ import { catalogPrintings } from "@/lib/catalog";
 import { referenceUsdCents, unlockedListingWhere } from "@/lib/listings";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 import { withholdingFor } from "@/lib/tax";
+import { addDisputeEvidence, openOrderDispute, sanitizeEvidence } from "@/lib/disputes";
 import { CONDITIONS, FINISHES, GAMES, LANGUAGES, feeFor, formatMXN, indexedPriceCents, type GameId } from "@/lib/config";
 import { binderCode, orderCode, parseScannedCode } from "@/lib/codes";
 
@@ -180,6 +181,7 @@ export async function confirmDeposit(orderId: string): Promise<ActionResult> {
   const order = await db.order.findUnique({ where: { id: orderId }, include: { listing: { include: { catalog: true } }, store: true } });
   if (!order) return { ok: false, message: "Pedido no encontrado." };
   if (user.role === "STORE_STAFF" && order.storeId !== user.storeId) return { ok: false, message: "Este pedido pertenece a otra tienda." };
+  if (order.status === "DISPUTED") return { ok: false, message: "Este pedido está en disputa: no recibas la carta hasta que administración lo resuelva." };
   const claimed = await db.order.updateMany({ where: { id: order.id, status: "ESCROW_HELD" }, data: { status: "READY_FOR_PICKUP", depositedAt: new Date() } });
   if (claimed.count !== 1) return { ok: false, message: "Este pedido ya no está esperando depósito." };
   await notifications.notify([
@@ -206,6 +208,7 @@ export async function confirmPickup(orderId: string, pin: string): Promise<Actio
       const order = await tx.order.findUnique({ where: { id: orderId }, include: { listing: { include: { catalog: true } }, seller: true } });
       if (!order) throw new LedgerError("Pedido no encontrado.");
       if (user.role === "STORE_STAFF" && order.storeId !== user.storeId) throw new LedgerError("Este pedido pertenece a otra tienda.");
+      if (order.status === "DISPUTED") throw new LedgerError("Este pedido está en disputa: no lo entregues hasta que administración lo resuelva.");
       if (order.status === "ESCROW_HELD") throw new LedgerError("El vendedor aún no deposita la carta en tienda.");
       if (order.pickedUpAt) throw new LedgerError("Esta carta ya fue entregada.");
       if (order.pickupPin !== pin.trim()) throw new LedgerError("PIN incorrecto. Pide al comprador su PIN de 4 dígitos.");
@@ -330,85 +333,222 @@ export async function cancelQrCheckout(code: string) {
   redirect("/carpeta");
 }
 
-export async function payQrCheckout(code: string, checklist: string[]): Promise<ActionResult> {
-  const user = await getCurrentUser();
-  if (checklist.length < 4) return { ok: false, message: "Completa el checklist de verificación física antes de pagar." };
+export type CardVerification = { itemId: string; edition: boolean; language: boolean; finish: boolean; condition: boolean; note?: string };
+
+const CHECK_LABEL: Record<"edition" | "language" | "finish" | "condition", string> = {
+  edition: "edición",
+  language: "idioma",
+  finish: "acabado",
+  condition: "condición",
+};
+
+function discrepancies(checks: CardVerification[]) {
+  return checks.flatMap((c) => {
+    const failed = (["edition", "language", "finish", "condition"] as const).filter((k) => !c[k]);
+    return failed.length ? [{ itemId: c.itemId, failed, note: c.note?.trim().slice(0, 300) ?? "" }] : [];
+  });
+}
+
+async function loadOpenQrCheckout(code: string, buyerId: string) {
+  const checkout = await db.qrCheckout.findUnique({
+    where: { code },
+    include: { seller: true, items: { include: { listing: { include: { catalog: true } } } } },
+  });
+  if (!checkout || checkout.status !== "OPEN") throw new LedgerError("Este QR ya no está activo.");
+  if (checkout.expiresAt <= new Date()) throw new LedgerError("Este QR expiró. Pide al vendedor que genere uno nuevo.");
+  if (checkout.sellerId === buyerId) throw new LedgerError("No puedes pagar tu propio QR.");
+  return checkout;
+}
+
+function assertChecklistComplete(checkout: { items: { id: string }[] }, checks: CardVerification[]) {
+  const ids = new Set(checks.map((c) => c.itemId));
+  if (checkout.items.some((i) => !ids.has(i.id)) || ids.size !== checkout.items.length) {
+    throw new LedgerError("Revisa cada carta del QR antes de continuar.");
+  }
+}
+
+/**
+ * Charges the buyer's wallet for an in-person QR checkout. In RELEASE mode the seller is paid instantly
+ * (reduced qrFeeBps fee + withholding). In DISPUTE mode the money stays frozen in escrow with DISPUTED
+ * orders until an admin resolves the dispute.
+ */
+async function settleQrCheckout(code: string, buyer: { id: string; name: string | null }, mode: "RELEASE" | "DISPUTE", dispute?: { reason: string; evidenceUrls: string[] }) {
   const settings = await getSettings();
   const now = new Date();
-  try {
-    const result = await db.$transaction(async (tx) => {
-      const checkout = await tx.qrCheckout.findUnique({
-        where: { code },
-        include: { seller: true, items: { include: { listing: { include: { catalog: true } } } } },
-      });
-      if (!checkout || checkout.status !== "OPEN") throw new LedgerError("Este QR ya no está activo.");
-      if (checkout.expiresAt <= now) throw new LedgerError("Este QR expiró. Pide al vendedor que genere uno nuevo.");
-      if (checkout.sellerId === user.id) throw new LedgerError("No puedes pagar tu propio QR.");
-      const unavailable = checkout.items.find((i) => i.listing.status !== "ACTIVE" || i.listing.quantity < 1 || i.listing.lockedByCheckoutId !== checkout.id);
-      if (unavailable) throw new LedgerError(`${unavailable.listing.catalog.name} ya no está disponible.`);
-
-      const claimed = await tx.qrCheckout.updateMany({ where: { id: checkout.id, status: "OPEN" }, data: { status: "PAID", buyerId: user.id, paidAt: now } });
-      if (claimed.count !== 1) throw new LedgerError("Este QR ya fue pagado.");
-
-      let feeTotal = 0;
-      let taxTotal = 0;
-      for (const item of checkout.items) {
-        const remaining = item.listing.quantity - 1;
-        await tx.listing.update({
-          where: { id: item.listingId },
-          data: { quantity: remaining, status: remaining === 0 ? "SOLD" : "ACTIVE", lockedByCheckoutId: null },
-        });
-        const fee = feeFor(item.priceCents, checkout.feeRateBps);
-        const tax = withholdingFor(item.priceCents, checkout.seller, settings).totalCents;
-        feeTotal += fee;
-        taxTotal += tax;
-        await tx.order.create({
-          data: {
-            code: orderCode(),
-            channel: "IN_PERSON",
-            listingId: item.listingId,
-            buyerId: user.id,
-            sellerId: checkout.sellerId,
-            qrCheckoutId: checkout.id,
-            amountCents: item.priceCents,
-            feeRateBps: checkout.feeRateBps,
-            feeCents: fee,
-            taxWithheldCents: tax,
-            status: "COMPLETED",
-            releaseReason: "QR_CHECKOUT",
-            completedAt: now,
-            pickedUpAt: now,
-          },
-        });
-      }
-      await tx.qrCheckout.update({ where: { id: checkout.id }, data: { feeCents: feeTotal } });
-      await postLedgerEntryForUser(tx, user.id, {
-        amountCents: -checkout.subtotalCents,
-        type: "QR_PURCHASE",
-        description: `Compra en mesa ${checkout.code} (${checkout.items.length} cartas)`,
-        qrCheckoutId: checkout.id,
-      });
-      const payout = checkout.subtotalCents - feeTotal - taxTotal;
-      await postLedgerEntryForUser(tx, checkout.sellerId, {
-        amountCents: payout,
-        type: "QR_SALE",
-        description: `Venta en mesa ${checkout.code} (−${checkout.feeRateBps / 100}% comisión${taxTotal ? `, −${formatMXN(taxTotal)} retención` : ""})`,
-        qrCheckoutId: checkout.id,
-        taxWithheldCents: taxTotal,
-      });
-      return { sellerId: checkout.sellerId, payout, count: checkout.items.length };
+  return db.$transaction(async (tx) => {
+    const checkout = await tx.qrCheckout.findUnique({
+      where: { code },
+      include: { seller: true, items: { include: { listing: { include: { catalog: true } } } } },
     });
+    if (!checkout || checkout.status !== "OPEN") throw new LedgerError("Este QR ya no está activo.");
+    if (checkout.expiresAt <= now) throw new LedgerError("Este QR expiró. Pide al vendedor que genere uno nuevo.");
+    const unavailable = checkout.items.find((i) => i.listing.status !== "ACTIVE" || i.listing.quantity < 1 || i.listing.lockedByCheckoutId !== checkout.id);
+    if (unavailable) throw new LedgerError(`${unavailable.listing.catalog.name} ya no está disponible.`);
+
+    const claimed = await tx.qrCheckout.updateMany({ where: { id: checkout.id, status: "OPEN" }, data: { status: "PAID", buyerId: buyer.id, paidAt: now } });
+    if (claimed.count !== 1) throw new LedgerError("Este QR ya fue pagado.");
+
+    let feeTotal = 0;
+    let taxTotal = 0;
+    for (const item of checkout.items) {
+      const remaining = item.listing.quantity - 1;
+      await tx.listing.update({ where: { id: item.listingId }, data: { quantity: remaining, status: remaining === 0 ? "SOLD" : "ACTIVE", lockedByCheckoutId: null } });
+      const fee = feeFor(item.priceCents, checkout.feeRateBps);
+      const tax = mode === "RELEASE" ? withholdingFor(item.priceCents, checkout.seller, settings).totalCents : 0;
+      feeTotal += fee;
+      taxTotal += tax;
+      await tx.order.create({
+        data: {
+          code: orderCode(),
+          channel: "IN_PERSON",
+          listingId: item.listingId,
+          buyerId: buyer.id,
+          sellerId: checkout.sellerId,
+          qrCheckoutId: checkout.id,
+          amountCents: item.priceCents,
+          feeRateBps: checkout.feeRateBps,
+          feeCents: fee,
+          taxWithheldCents: tax,
+          status: mode === "RELEASE" ? "COMPLETED" : "DISPUTED",
+          releaseReason: mode === "RELEASE" ? "QR_CHECKOUT" : null,
+          completedAt: mode === "RELEASE" ? now : null,
+          pickedUpAt: now,
+        },
+      });
+    }
+    await tx.qrCheckout.update({ where: { id: checkout.id }, data: { feeCents: feeTotal } });
+    await postLedgerEntryForUser(tx, buyer.id, {
+      amountCents: -checkout.subtotalCents,
+      type: "QR_PURCHASE",
+      description: mode === "RELEASE" ? `Compra en mesa ${checkout.code} (${checkout.items.length} cartas)` : `Compra en mesa ${checkout.code} retenida por disputa`,
+      qrCheckoutId: checkout.id,
+    });
+
+    if (mode === "DISPUTE") {
+      const created = await tx.dispute.create({
+        data: {
+          qrCheckoutId: checkout.id,
+          openedById: buyer.id,
+          reason: dispute!.reason,
+          evidenceUrls: dispute!.evidenceUrls,
+          amountCents: checkout.subtotalCents,
+        },
+      });
+      return { sellerId: checkout.sellerId, payout: 0, count: checkout.items.length, disputeId: created.id, subtotal: checkout.subtotalCents };
+    }
+
+    const payout = checkout.subtotalCents - feeTotal - taxTotal;
+    await postLedgerEntryForUser(tx, checkout.sellerId, {
+      amountCents: payout,
+      type: "QR_SALE",
+      description: `Venta en mesa ${checkout.code} (−${checkout.feeRateBps / 100}% comisión${taxTotal ? `, −${formatMXN(taxTotal)} retención` : ""})`,
+      qrCheckoutId: checkout.id,
+      taxWithheldCents: taxTotal,
+    });
+    return { sellerId: checkout.sellerId, payout, count: checkout.items.length, disputeId: null as string | null, subtotal: checkout.subtotalCents };
+  });
+}
+
+export async function payQrCheckout(code: string, checks: CardVerification[]): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  try {
+    const checkout = await loadOpenQrCheckout(code, user.id);
+    assertChecklistComplete(checkout, checks);
+    if (discrepancies(checks).length > 0) throw new LedgerError("Marcaste discrepancias: cancela el QR o abre una disputa.");
+    const result = await settleQrCheckout(code, user, "RELEASE");
     await notifications.notify([
       {
         userId: result.sellerId,
         event: "QR_CHECKOUT_PAID",
         title: "Pago en mesa recibido",
-        body: `${user.name ?? "Un comprador"} pagó ${result.count} cartas del QR ${code}. Recibiste ${formatMXN(result.payout)}.`,
+        body: `${user.name ?? "Un comprador"} verificó y pagó ${result.count} cartas del QR ${code}. Recibiste ${formatMXN(result.payout)}.`,
         href: `/carpeta/${code}`,
       },
     ]);
     refresh();
     return { ok: true, message: "Pago confirmado. ¡Intercambio completado!" };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function cancelQrCheckoutAsBuyer(code: string, checks: CardVerification[]): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  try {
+    const checkout = await loadOpenQrCheckout(code, user.id);
+    const issues = discrepancies(checks);
+    if (issues.length === 0) throw new LedgerError("Marca qué carta no coincide para cancelar.");
+    await db.$transaction(async (tx) => {
+      const claimed = await tx.qrCheckout.updateMany({ where: { id: checkout.id, status: "OPEN" }, data: { status: "CANCELLED", buyerId: user.id } });
+      if (claimed.count !== 1) throw new LedgerError("Este QR ya no está activo.");
+      await tx.listing.updateMany({ where: { lockedByCheckoutId: checkout.id }, data: { lockedByCheckoutId: null } });
+    });
+    const names = new Map(checkout.items.map((i) => [i.id, i.listing.catalog.name]));
+    const detail = issues.map((d) => `${names.get(d.itemId)}: ${d.failed.map((f) => CHECK_LABEL[f]).join(", ")}${d.note ? ` (${d.note})` : ""}`).join("; ");
+    await notifications.notify([
+      {
+        userId: checkout.sellerId,
+        event: "QR_CHECKOUT_CANCELLED",
+        title: "El comprador canceló el QR de mesa",
+        body: `Discrepancias reportadas en ${code}: ${detail}. Tus cartas volvieron a estar disponibles.`.slice(0, 900),
+        href: `/carpeta/${code}`,
+      },
+    ]);
+    refresh();
+    return { ok: true, message: "QR cancelado. No se te cobró nada y las cartas se liberaron." };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function openQrCheckoutDispute(code: string, checks: CardVerification[], input: { reason: string; evidenceUrls: string[] }): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  try {
+    const checkout = await loadOpenQrCheckout(code, user.id);
+    assertChecklistComplete(checkout, checks);
+    const issues = discrepancies(checks);
+    if (issues.length === 0) throw new LedgerError("Marca qué carta no coincide para abrir una disputa.");
+    const reasonText = input.reason.trim();
+    if (reasonText.length < 10) throw new LedgerError("Describe el problema (mínimo 10 caracteres).");
+    const evidenceUrls = sanitizeEvidence(input.evidenceUrls);
+    const names = new Map(checkout.items.map((i) => [i.id, i.listing.catalog.name]));
+    const detail = issues.map((d) => `• ${names.get(d.itemId)}: no coincide ${d.failed.map((f) => CHECK_LABEL[f]).join(", ")}${d.note ? ` — ${d.note}` : ""}`).join("\n");
+    const result = await settleQrCheckout(code, user, "DISPUTE", { reason: `${reasonText}\n\nVerificación en mesa:\n${detail}`.slice(0, 4000), evidenceUrls });
+    await notifications.notify([
+      {
+        userId: result.sellerId,
+        event: "DISPUTE_OPENED",
+        title: "Disputa en venta de mesa",
+        body: `${user.name ?? "El comprador"} pagó ${formatMXN(result.subtotal)} del QR ${code} pero reportó discrepancias. El dinero queda retenido hasta que el equipo resuelva.`,
+        href: `/carpeta/${code}`,
+      },
+    ]);
+    refresh();
+    return { ok: true, message: "Disputa abierta. Tu pago quedó retenido en Escrow y no se liberará al vendedor hasta la resolución." };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/* ---------------- Disputes (online orders) ---------------- */
+
+export async function openDisputeForOrder(orderId: string, input: { reason: string; evidenceUrls: string[] }): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  try {
+    await openOrderDispute(user, orderId, input);
+    refresh();
+    return { ok: true, message: "Disputa abierta. El pago quedó congelado mientras el equipo revisa el caso." };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function addEvidenceToDispute(disputeId: string, urls: string[]): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  try {
+    await addDisputeEvidence(user, disputeId, urls);
+    refresh();
+    return { ok: true, message: "Evidencia agregada." };
   } catch (error) {
     return failure(error);
   }

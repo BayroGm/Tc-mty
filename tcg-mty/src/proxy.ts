@@ -5,6 +5,9 @@ type Role = "BUYER" | "SELLER" | "STORE_STAFF" | "SUPER_ADMIN";
 
 const RULES: { prefix: string; roles?: Role[]; deniedRedirect?: string }[] = [
   { prefix: "/admin", roles: ["SUPER_ADMIN"] },
+  { prefix: "/api/admin", roles: ["SUPER_ADMIN"] },
+  { prefix: "/store-dashboard", roles: ["STORE_STAFF", "SUPER_ADMIN"] },
+  { prefix: "/api/store", roles: ["STORE_STAFF", "SUPER_ADMIN"] },
   { prefix: "/mostrador", roles: ["STORE_STAFF", "SUPER_ADMIN"] },
   { prefix: "/publicar", roles: ["SELLER", "SUPER_ADMIN"], deniedRedirect: "/perfil?vendedor=1" },
   { prefix: "/carpeta", roles: ["SELLER", "SUPER_ADMIN"], deniedRedirect: "/perfil?vendedor=1" },
@@ -15,6 +18,8 @@ const RULES: { prefix: string; roles?: Role[]; deniedRedirect?: string }[] = [
   { prefix: "/pagos" },
   { prefix: "/checkout" },
   { prefix: "/notificaciones" },
+  { prefix: "/ofertas" },
+  { prefix: "/api/offers" },
   { prefix: "/api/cart" },
   { prefix: "/api/catalog" },
 ];
@@ -45,6 +50,11 @@ export default auth((req) => {
 export const config = {
   matcher: [
     "/admin/:path*",
+    "/api/admin/:path*",
+    "/store-dashboard/:path*",
+    "/api/store/:path*",
+    "/ofertas/:path*",
+    "/api/offers/:path*",
     "/mostrador/:path*",
     "/publicar/:path*",
     "/carpeta/:path*",

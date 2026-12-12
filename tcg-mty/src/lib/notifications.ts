@@ -15,7 +15,17 @@ export type NotificationEvent =
   | "PAYOUT_PAID"
   | "PAYOUT_REJECTED"
   | "PAYMENT_APPROVED"
-  | "PAYMENT_REFUNDED";
+  | "PAYMENT_REFUNDED"
+  | "OFFER_RECEIVED"
+  | "OFFER_COUNTERED"
+  | "OFFER_ACCEPTED"
+  | "OFFER_REJECTED"
+  | "OFFER_WITHDRAWN"
+  | "OFFER_EXPIRED"
+  | "QR_CHECKOUT_CANCELLED"
+  | "DISPUTE_OPENED"
+  | "DISPUTE_RESOLVED"
+  | "STORE_ORDER_READY";
 
 export type NotificationInput = {
   userId: string;
