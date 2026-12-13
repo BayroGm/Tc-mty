@@ -1,5 +1,7 @@
 import "server-only";
+import { after } from "next/server";
 import { db } from "@/lib/db";
+import { evaluatePriceWatchesFor } from "@/lib/price-watch";
 import { parseCsv } from "@/lib/csv";
 import { catalogPrintings, scryfallLookup, type CatalogCandidate } from "@/lib/catalog";
 import { getSettings } from "@/lib/settings";
@@ -193,6 +195,7 @@ export async function importStoreInventory(input: { storeId: string; accountUser
   const { parsed, errors } = parseInventoryCsv(input.text);
   const results: ImportRowResult[] = [...errors];
   const cache = new Map<string, ResolvedCard | null>();
+  const watchCandidates: string[] = [];
 
   for (const row of parsed) {
     const key = `${row.game}|${row.name.toLowerCase()}|${row.set ?? ""}|${row.number ?? ""}`;
@@ -258,11 +261,12 @@ export async function importStoreInventory(input: { storeId: string; accountUser
     };
     if (existing) {
       await db.listing.update({ where: { id: existing.id }, data });
+      if (data.status === "ACTIVE" && (data.priceCents < existing.priceCents || existing.status !== "ACTIVE")) watchCandidates.push(existing.id);
       results.push({ line: row.line, status: "updated", message: row.quantity === 0 ? "Marcada como agotada" : "Actualizada", cardName: card.name, setCode: card.setCode, quantity: row.quantity, priceCents: data.priceCents });
     } else if (row.quantity === 0) {
       results.push({ line: row.line, status: "skipped", message: "Cantidad 0: no se creó la publicación", cardName: card.name, setCode: card.setCode });
     } else {
-      await db.listing.create({
+      const created = await db.listing.create({
         data: {
           ...data,
           sellerId: input.accountUserId,
@@ -274,8 +278,15 @@ export async function importStoreInventory(input: { storeId: string; accountUser
           finish: row.finish,
         },
       });
+      watchCandidates.push(created.id);
       results.push({ line: row.line, status: "created", message: "Creada", cardName: card.name, setCode: card.setCode, quantity: row.quantity, priceCents: data.priceCents });
     }
+  }
+
+  if (watchCandidates.length) {
+    after(async () => {
+      await evaluatePriceWatchesFor(watchCandidates);
+    });
   }
 
   results.sort((a, b) => a.line - b.line);

@@ -4,8 +4,28 @@
     {
       "name": "tcg-mty-dev",
       "runtimeExecutable": "C:/Users/HP/AppData/Local/nvm/v22.20.0/node.exe",
-      "runtimeArgs": ["node_modules/next/dist/bin/next", "dev", "--port", "3000"],
+      "runtimeArgs": [
+        "node_modules/next/dist/bin/next",
+        "dev",
+        "--port",
+        "3000"
+      ],
       "port": 3000
+    },
+    {
+      "name": "tcg-mty-prod",
+      "runtimeExecutable": "C:/Users/HP/AppData/Local/nvm/v22.20.0/node.exe",
+      "runtimeArgs": [
+        "node_modules/next/dist/bin/next",
+        "start",
+        "--port",
+        "3100"
+      ],
+      "port": 3100,
+      "env": {
+        "CRON_SECRET": "qa-local-cron",
+        "DATABASE_POOL_MAX": "1"
+      }
     }
   ]
 }

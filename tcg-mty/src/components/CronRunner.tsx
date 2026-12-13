@@ -28,6 +28,8 @@ export function CronRunner({ depositHours, pickupHours }: { depositHours: number
         <li>• Expira QR de mesa vencidos y desbloquea sus cartas.</li>
         <li>• Expira compras sin pago, libera las cartas y devuelve el saldo aplicado.</li>
         <li>• Marca como EXPIRED las ofertas y contraofertas sin respuesta en 24 h.</li>
+        <li>• Cierra subastas vencidas (pedido pendiente de pago 24 h) y cancela las que el ganador no pagó.</li>
+        <li>• Libera apartados de Hora de Loot sin pago en 10 min, cierra drops y cancela pases no recogidos el mismo día.</li>
         <li>• Dispara eventos al NotificationService (in-app, WhatsApp, Push).</li>
       </ul>
       <button type="button" onClick={run} disabled={pending} className={btn.secondary}>
@@ -49,6 +51,18 @@ export function CronRunner({ depositHours, pickupHours }: { depositHours: number
           </p>
           <p>
             <b>{summary.expiredPurchases.length}</b> compras sin pago expiradas · <b>{summary.expiredOffers.length}</b> ofertas expiradas
+          </p>
+          <p>
+            <b>{summary.closedAuctions.length}</b> subastas cerradas · <b>{summary.unpaidAuctions.length}</b> sin pago del ganador
+          </p>
+          <p>
+            <b>{summary.expiredLootClaims.length}</b> apartados de Loot liberados · <b>{summary.endedLootEvents.length}</b> drops cerrados · <b>{summary.expiredLootPickups.length}</b> pases vencidos
+          </p>
+          <p>
+            <b>{summary.expiredBounties.length}</b> bounties vencidos · <b>{summary.lapsedBountyClaims.length}</b> reclamos sin depósito · <b>{summary.releasedBounties.length}</b> recompensas liberadas
+          </p>
+          <p>
+            <b>{summary.expiredTrades.length}</b> propuestas vencidas · <b>{summary.failedTrades.length}</b> intercambios fallidos · <b>{summary.completedTrades.length}</b> cerrados por vencimiento
           </p>
           {summary.errors.length > 0 && <p className="mt-1 text-rose-300">{summary.errors.join(" · ")}</p>}
         </div>

@@ -3,7 +3,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpenCheck, Compass, Gavel, HandCoins, LayoutDashboard, Package, PlusCircle, ScanLine, Store, Users, Wallet } from "lucide-react";
+import { ArrowLeftRight, BellRing, BookOpenCheck, Compass, Crosshair, Gavel, Hammer, HandCoins, LayoutDashboard, Package, PlusCircle, ScanLine, Sparkles, Store, Users, Wallet } from "lucide-react";
 
 const PRIMARY = [
   { href: "/", label: "Explorar", icon: Compass },
@@ -13,10 +13,19 @@ const PRIMARY = [
   { href: "/wallet", label: "Wallet", icon: Wallet },
 ];
 
+const DISCOVER = [
+  { href: "/subastas", label: "Subastas", icon: Hammer },
+  { href: "/loot", label: "Hora de Loot", icon: Sparkles },
+  { href: "/bounties", label: "Se Busca", icon: Crosshair },
+];
+
 const OPS = [
   { href: "/ofertas", label: "Ofertas", icon: HandCoins, roles: ["BUYER", "SELLER", "STORE_STAFF", "SUPER_ADMIN"] },
+  { href: "/intercambios", label: "Intercambios", icon: ArrowLeftRight, roles: ["BUYER", "SELLER", "STORE_STAFF", "SUPER_ADMIN"] },
+  { href: "/watchlist", label: "Watchlist", icon: BellRing, roles: ["BUYER", "SELLER", "STORE_STAFF", "SUPER_ADMIN"] },
   { href: "/mostrador", label: "Mostrador tienda", icon: ScanLine, roles: ["STORE_STAFF", "SUPER_ADMIN"] },
   { href: "/store-dashboard", label: "Portal de tienda", icon: Store, roles: ["STORE_STAFF", "SUPER_ADMIN"] },
+  { href: "/store-dashboard/loot", label: "Drops de Loot", icon: Sparkles, roles: ["STORE_STAFF", "SUPER_ADMIN"] },
   { href: "/admin", label: "Super Admin", icon: LayoutDashboard, roles: ["SUPER_ADMIN"] },
   { href: "/admin/disputes", label: "Disputas", icon: Gavel, roles: ["SUPER_ADMIN"] },
   { href: "/admin/usuarios", label: "Usuarios y roles", icon: Users, roles: ["SUPER_ADMIN"] },
@@ -26,6 +35,7 @@ function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/" || pathname.startsWith("/carta");
   if (href === "/carpeta") return pathname.startsWith("/carpeta") || pathname.startsWith("/checkout");
   if (href === "/admin") return pathname === "/admin";
+  if (href === "/store-dashboard") return pathname === "/store-dashboard";
   return pathname.startsWith(href);
 }
 
@@ -56,6 +66,12 @@ function NavShell({ pathname, role }: { pathname: string; role: string | null })
         </Link>
         <nav className="flex flex-col gap-1">
           {PRIMARY.map((item) => (
+            <NavLink key={item.href} {...item} active={isActive(pathname, item.href)} />
+          ))}
+        </nav>
+        <p className="mt-8 mb-2 px-3 text-[11px] font-semibold tracking-wider text-white/35 uppercase">En vivo</p>
+        <nav className="flex flex-col gap-1">
+          {DISCOVER.map((item) => (
             <NavLink key={item.href} {...item} active={isActive(pathname, item.href)} />
           ))}
         </nav>

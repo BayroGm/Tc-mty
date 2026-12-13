@@ -9,6 +9,7 @@ import { ensureStoreAccount, resolveManagedStore } from "@/lib/stores";
 import { validateClabe } from "@/lib/clabe";
 import { TAX_REGIMES, validateRfc } from "@/lib/tax";
 import { formatMXN } from "@/lib/config";
+import { evaluatePriceWatchesFor } from "@/lib/price-watch";
 
 export type StoreResult = { ok: boolean; message: string };
 
@@ -29,6 +30,7 @@ export async function updateStoreListing(slug: string | null, listingId: string,
     const listing = await db.listing.findFirst({ where: { id: listingId, sellerId: accountId, officialStoreId: storeId } });
     if (!listing) throw new LedgerError("Publicación no encontrada en el inventario de la tienda.");
     if (listing.lockedByCheckoutId) throw new LedgerError("Esta publicación está apartada; intenta en unos minutos.");
+    if (listing.status === "LOCKED") throw new LedgerError("Esta publicación está en custodia; no puede editarse.");
     const quantity = Math.floor(input.quantity);
     if (!Number.isInteger(quantity) || quantity < 0 || quantity > 999) throw new LedgerError("Cantidad inválida.");
     const priceCents = Math.round(input.pricePesos * 100);
@@ -41,6 +43,8 @@ export async function updateStoreListing(slug: string | null, listingId: string,
         status: quantity === 0 ? "SOLD" : input.active ? "ACTIVE" : "PAUSED",
       },
     });
+    const nextPrice = listing.pricingMode === "FIXED_MXN" ? priceCents : listing.priceCents;
+    if (quantity > 0 && input.active && (nextPrice < listing.priceCents || listing.status !== "ACTIVE")) await evaluatePriceWatchesFor([listing.id]);
     refresh();
     return { ok: true, message: "Inventario actualizado." };
   });

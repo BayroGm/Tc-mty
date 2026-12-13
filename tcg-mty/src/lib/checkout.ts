@@ -1,5 +1,5 @@
 import "server-only";
-import type { Prisma } from "@/generated/prisma/client";
+import type { CheckoutSource, Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { LedgerError, postLedgerEntryForUser } from "@/lib/ledger";
 import { depositCode, orderCode, pickupCode, randomPin } from "@/lib/codes";
@@ -34,30 +34,43 @@ export function lineTotal(item: { unitPriceCents: number; quantity: number; line
   return item.lineTotalCents ?? item.unitPriceCents * item.quantity;
 }
 
+export type OpenCheckoutInput = {
+  buyerId: string;
+  lines: CheckoutLine[];
+  walletAppliedCents: number;
+  settings: Settings;
+  description: string;
+  source?: CheckoutSource;
+  /** Stock was already moved out of the listings (auction lots, loot drops): do not reserve it again. */
+  preReserved?: boolean;
+  /** The buyer picks wallet or Mercado Pago afterwards (auction wins, loot claims): no payment record yet. */
+  deferPayment?: boolean;
+  expiresAt?: Date;
+};
+
 /**
  * Reserves stock, creates the checkout and holds the wallet portion. When the wallet covers the total the
- * checkout is finalized in the same transaction; otherwise a PENDING Mercado Pago payment record is created.
+ * checkout is finalized in the same transaction; otherwise a PENDING Mercado Pago payment record is created
+ * (or none with `deferPayment`, settled later by settleCheckoutWithWallet / ensureCheckoutPayment).
  */
-export async function openCheckout(
-  tx: Tx,
-  input: { buyerId: string; lines: CheckoutLine[]; walletAppliedCents: number; settings: Settings; description: string },
-) {
+export async function openCheckout(tx: Tx, input: OpenCheckoutInput) {
   if (input.lines.length === 0) throw new LedgerError("No hay cartas para pagar.");
   const total = input.lines.reduce((s, l) => s + lineTotal(l), 0);
-  const walletApplied = Math.max(0, Math.min(input.walletAppliedCents, total));
+  const walletApplied = input.deferPayment ? 0 : Math.max(0, Math.min(input.walletAppliedCents, total));
   const external = total - walletApplied;
-  if (external > 0 && external < MP_MIN_CHARGE_CENTS) {
+  if (!input.deferPayment && external > 0 && external < MP_MIN_CHARGE_CENTS) {
     throw new LedgerError(`El cargo mínimo con Mercado Pago es ${formatMXN(MP_MIN_CHARGE_CENTS)}. Usa más saldo o agrega más cartas.`);
   }
 
-  for (const line of input.lines) await reserveListing(tx, line.listingId, line.quantity);
+  if (!input.preReserved) for (const line of input.lines) await reserveListing(tx, line.listingId, line.quantity);
   const checkout = await tx.checkout.create({
     data: {
       buyerId: input.buyerId,
+      source: input.source ?? "CART",
       totalCents: total,
       walletAppliedCents: walletApplied,
       externalCents: external,
-      expiresAt: new Date(Date.now() + input.settings.checkoutTtlMinutes * 60_000),
+      expiresAt: input.expiresAt ?? new Date(Date.now() + input.settings.checkoutTtlMinutes * 60_000),
       items: {
         create: input.lines.map((l) => ({
           listingId: l.listingId,
@@ -81,6 +94,7 @@ export async function openCheckout(
     const outbox = await finalizeCheckout(tx, checkout.id, input.settings);
     return { checkoutId: checkout.id, paymentId: null as string | null, external, outbox };
   }
+  if (input.deferPayment) return { checkoutId: checkout.id, paymentId: null as string | null, external, outbox: [] as NotificationInput[] };
   const payment = await tx.payment.create({ data: { userId: input.buyerId, purpose: "CHECKOUT", amountCents: external, checkoutId: checkout.id } });
   return { checkoutId: checkout.id, paymentId: payment.id as string | null, external, outbox: [] as NotificationInput[] };
 }
@@ -99,6 +113,7 @@ export async function finalizeCheckout(tx: Tx, checkoutId: string, settings: Set
   });
   const outbox: NotificationInput[] = [];
   const now = new Date();
+  const pickupDeadlineAt = checkout.source === "LOOT" ? endOfLocalDay(now) : null;
   for (const item of checkout.items) {
     const amountCents = lineTotal(item);
     const official = item.listing.officialStore;
@@ -120,8 +135,30 @@ export async function finalizeCheckout(tx: Tx, checkoutId: string, settings: Set
         pickupPin: randomPin(),
         depositDueAt: official ? null : new Date(now.getTime() + settings.depositDeadlineHours * HOUR),
         depositedAt: official ? now : null,
+        pickupDeadlineAt,
       },
     });
+    if (pickupDeadlineAt) {
+      outbox.push({
+        userId: checkout.buyerId,
+        event: "LOOT_PAID",
+        title: "¡Loot asegurado! Tu pase QR está listo",
+        body: `Recoge ${item.listing.catalog.name} hoy mismo en ${official?.name ?? "la tienda"} (válido hasta las 23:59). Muestra tu QR + PIN en mostrador.`,
+        href: `/pedidos/${order.id}`,
+        data: { orderCode: order.code },
+      });
+      for (const staff of official?.staff ?? []) {
+        outbox.push({
+          userId: staff.id,
+          event: "STORE_ORDER_READY",
+          title: "Loot pagado",
+          body: `${checkout.buyer.name ?? "Un comprador"} pagó ${item.listing.catalog.name} del drop. Entrega hoy con PIN (pedido ${order.code}).`,
+          href: "/store-dashboard/loot",
+          data: { orderCode: order.code },
+        });
+      }
+      continue;
+    }
     if (official) {
       for (const staff of official.staff) {
         outbox.push({
@@ -152,6 +189,15 @@ export async function finalizeCheckout(tx: Tx, checkoutId: string, settings: Set
       });
     }
   }
+  if (checkout.source === "LOOT") {
+    const paid = await tx.lootClaim.updateMany({ where: { checkoutId, status: "RESERVED" }, data: { status: "PAID", paidAt: now } });
+    const claim = paid.count === 1 ? await tx.lootClaim.findUnique({ where: { checkoutId } }) : null;
+    if (claim) await tx.lootItem.update({ where: { id: claim.itemId }, data: { soldQuantity: { increment: 1 } } });
+    return outbox;
+  }
+  if (checkout.source === "AUCTION") {
+    await tx.auction.updateMany({ where: { checkoutId, status: "ENDED" }, data: { status: "SETTLED", version: { increment: 1 } } });
+  }
   outbox.push({
     userId: checkout.buyerId,
     event: "ORDER_PAID",
@@ -162,12 +208,37 @@ export async function finalizeCheckout(tx: Tx, checkoutId: string, settings: Set
   return outbox;
 }
 
-/** Releases reserved stock and refunds the wallet portion of a checkout that will not be paid. */
+/**
+ * Releases reserved stock and refunds the wallet portion of a checkout that will not be paid.
+ * Loot claims give the unit back to the drop (or to the store listing once the drop is over);
+ * unpaid auction wins return the lot to the seller's listings and close the auction.
+ */
 export async function releaseCheckout(tx: Tx, checkoutId: string, status: "EXPIRED" | "CANCELLED") {
   const claimed = await tx.checkout.updateMany({ where: { id: checkoutId, status: "PENDING_PAYMENT" }, data: { status } });
   if (claimed.count !== 1) return false;
   const checkout = await tx.checkout.findUniqueOrThrow({ where: { id: checkoutId }, include: { items: true } });
-  for (const item of checkout.items) await restockListing(tx, item.listingId, item.quantity);
+  if (checkout.source === "LOOT") {
+    const ref = await tx.lootClaim.findUnique({ where: { checkoutId }, select: { itemId: true } });
+    if (ref) await tx.$queryRaw`SELECT id FROM "loot_items" WHERE id = ${ref.itemId} FOR UPDATE`;
+    const claim = ref ? await tx.lootClaim.findUnique({ where: { checkoutId }, include: { item: true } }) : null;
+    if (claim) {
+      await tx.lootClaim.updateMany({ where: { id: claim.id, status: "RESERVED" }, data: { status: status === "EXPIRED" ? "EXPIRED" : "CANCELLED" } });
+      if (claim.item.returnedAt) {
+        await restockListing(tx, claim.item.listingId, 1);
+        await tx.lootItem.update({ where: { id: claim.itemId }, data: { claimedQuantity: { decrement: 1 }, totalQuantity: { decrement: 1 } } });
+      } else {
+        await tx.lootItem.update({ where: { id: claim.itemId }, data: { claimedQuantity: { decrement: 1 } } });
+      }
+    }
+  } else {
+    for (const item of checkout.items) await restockListing(tx, item.listingId, item.quantity);
+  }
+  if (checkout.source === "AUCTION") {
+    await tx.auction.updateMany({
+      where: { checkoutId, status: "ENDED" },
+      data: { status: "CANCELLED", closedReason: "El ganador no pagó a tiempo", version: { increment: 1 } },
+    });
+  }
   if (checkout.walletAppliedCents > 0) {
     await postLedgerEntryForUser(tx, checkout.buyerId, {
       amountCents: checkout.walletAppliedCents,
@@ -194,7 +265,34 @@ export async function ensureCheckoutPayment(checkoutId: string, buyer: { id: str
   if (!payment) payment = await db.payment.create({ data: { userId: buyer.id, purpose: "CHECKOUT", amountCents: checkout.externalCents, checkoutId: checkout.id } });
   if (payment.status !== "PENDING") throw new LedgerError("El pago de esta compra ya fue procesado.");
   if (payment.initPoint) return { paymentId: payment.id, initPoint: payment.initPoint };
+  if (checkout.externalCents < MP_MIN_CHARGE_CENTS) throw new LedgerError(`El cargo mínimo con Mercado Pago es ${formatMXN(MP_MIN_CHARGE_CENTS)}. Paga con tu saldo.`);
   const pref = await createPreference({ paymentId: payment.id, title, amountCents: checkout.externalCents, payerEmail: buyer.email, expiresAt: checkout.expiresAt });
   await db.payment.update({ where: { id: payment.id }, data: { preferenceId: pref.preferenceId, initPoint: pref.initPoint } });
   return { paymentId: payment.id, initPoint: pref.initPoint };
+}
+
+/** Pays the whole pending amount of a checkout with the buyer's wallet and finalizes it. */
+export async function settleCheckoutWithWallet(tx: Tx, checkoutId: string, buyerId: string, settings: Settings) {
+  await tx.$queryRaw`SELECT id FROM "checkouts" WHERE id = ${checkoutId} FOR UPDATE`;
+  const checkout = await tx.checkout.findFirst({ where: { id: checkoutId, buyerId } });
+  if (!checkout) throw new LedgerError("Checkout no encontrado.");
+  if (checkout.status !== "PENDING_PAYMENT") throw new LedgerError("Esta compra ya no está pendiente de pago.");
+  if (checkout.expiresAt <= new Date()) throw new LedgerError("El plazo para pagar esta compra ya venció.");
+  const remaining = checkout.totalCents - checkout.walletAppliedCents;
+  if (remaining > 0) {
+    await postLedgerEntryForUser(tx, buyerId, { amountCents: -remaining, type: "ESCROW_HOLD", description: "Pago con saldo retenido en Escrow", checkoutId });
+  }
+  await tx.checkout.update({ where: { id: checkoutId }, data: { walletAppliedCents: checkout.totalCents, externalCents: 0 } });
+  await tx.payment.updateMany({ where: { checkoutId, status: "PENDING" }, data: { status: "CANCELLED", externalStatus: "settled_with_wallet" } });
+  return finalizeCheckout(tx, checkoutId, settings);
+}
+
+const MONTERREY_TZ = "America/Monterrey";
+
+/** 23:59:59.999 of the current calendar day in Monterrey, as an absolute instant. */
+export function endOfLocalDay(now = new Date()) {
+  const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: MONTERREY_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const zone = new Intl.DateTimeFormat("en-US", { timeZone: MONTERREY_TZ, timeZoneName: "longOffset" }).formatToParts(now).find((p) => p.type === "timeZoneName")?.value ?? "GMT-06:00";
+  const offset = zone === "GMT" ? "Z" : zone.replace("GMT", "");
+  return new Date(`${ymd}T23:59:59.999${offset}`);
 }

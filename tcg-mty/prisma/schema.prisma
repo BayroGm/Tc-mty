@@ -52,6 +52,7 @@ enum ListingStatus {
   ACTIVE
   SOLD
   PAUSED
+  LOCKED
 }
 
 enum OrderStatus {
@@ -83,6 +84,12 @@ enum TxType {
   QR_SALE
   PAYOUT_HOLD
   PAYOUT_REVERSAL
+  BOUNTY_HOLD
+  BOUNTY_REFUND
+  TRADE_HOLD
+  TRADE_REFUND
+  TRADE_PAYOUT
+  TRADE_FEE
 }
 
 enum QrCheckoutStatus {
@@ -158,11 +165,35 @@ enum LootEventStatus {
   DRAFT
   ACTIVE
   ENDED
+  CANCELLED
+}
+
+enum BidStatus {
+  ACTIVE
+  OUTBID
+  WON
+  CANCELLED
+}
+
+enum LootClaimStatus {
+  RESERVED
+  PAID
+  EXPIRED
+  CANCELLED
+}
+
+enum CheckoutSource {
+  CART
+  OFFER
+  AUCTION
+  LOOT
 }
 
 enum BountyStatus {
   OPEN
-  FULFILLED
+  CLAIMED
+  READY_FOR_PICKUP
+  COMPLETED
   CANCELLED
   EXPIRED
 }
@@ -170,10 +201,18 @@ enum BountyStatus {
 enum TradeStatus {
   PROPOSED
   COUNTERED
-  ACCEPTED
   REJECTED
   CANCELLED
+  EXPIRED
+  AWAITING_DEPOSITS
+  READY_FOR_SWAP
   COMPLETED
+  FAILED
+}
+
+enum TradeSide {
+  INITIATOR
+  COUNTERPARTY
 }
 
 enum DisputeStatus {
@@ -202,6 +241,7 @@ model SystemSettings {
   checkoutTtlMinutes     Int      @default(1440) @map("checkout_ttl_minutes")
   minPayoutCents         Int      @default(20000) @map("min_payout_cents")
   minTopUpCents          Int      @default(5000) @map("min_top_up_cents")
+  tradeFeeCents          Int      @default(2500) @map("trade_fee_cents")
   updatedAt              DateTime @updatedAt @map("updated_at")
   updatedById            String?  @map("updated_by_id")
 
@@ -230,6 +270,8 @@ model User {
   sellerSince     DateTime?       @map("seller_since")
   termsAcceptedAt DateTime?       @map("terms_accepted_at")
   suspendedAt     DateTime?       @map("suspended_at")
+  reputation      Int             @default(100)
+  noShowCount     Int             @default(0) @map("no_show_count")
   createdAt       DateTime        @default(now()) @map("created_at")
   updatedAt       DateTime        @updatedAt @map("updated_at")
   storeId         String?         @map("store_id")
@@ -251,12 +293,17 @@ model User {
   offersMade      Offer[]         @relation("OfferBuyer")
   offersReceived  Offer[]         @relation("OfferSeller")
   storeAccountOf  Store?          @relation("StoreAccount")
-  auctions        Auction[]
+  auctions        Auction[]       @relation("AuctionSeller")
+  auctionsCreated Auction[]       @relation("AuctionCreator")
+  auctionsWon     Auction[]       @relation("AuctionWinner")
   bids            Bid[]
-  bounties        Bounty[]
-  lootClaims      LootItem[]
-  tradesProposed  Trade[]         @relation("TradeProposer")
-  tradesReceived  Trade[]         @relation("TradeRecipient")
+  bounties        Bounty[]        @relation("BountyRequester")
+  bountiesHunted  Bounty[]        @relation("BountyHunter")
+  priceWatches    PriceWatch[]
+  lootClaims      LootClaim[]
+  lootEventsMade  LootEvent[]
+  tradesStarted   Trade[]         @relation("TradeInitiator")
+  tradesReceived  Trade[]         @relation("TradeCounterparty")
   disputesOpened  Dispute[]       @relation("DisputeOpener")
 
   @@map("users")
@@ -337,6 +384,10 @@ model Transaction {
   qrCheckout         QrCheckout?    @relation(fields: [qrCheckoutId], references: [id])
   payoutRequestId    String?        @map("payout_request_id")
   payoutRequest      PayoutRequest? @relation(fields: [payoutRequestId], references: [id])
+  bountyId           String?        @map("bounty_id")
+  bounty             Bounty?        @relation(fields: [bountyId], references: [id])
+  tradeId            String?        @map("trade_id")
+  trade              Trade?         @relation(fields: [tradeId], references: [id])
   createdAt          DateTime       @default(now()) @map("created_at")
 
   @@index([walletId, seq])
@@ -446,28 +497,30 @@ model Store {
   auctions         Auction[]
   lootEvents       LootEvent[]
   trades           Trade[]
+  bounties         Bounty[]
 
   @@map("stores")
 }
 
 model CardCatalog {
-  id                   String     @id @default(cuid())
+  id                   String       @id @default(cuid())
   game                 Game
-  externalId           String     @map("external_id")
+  externalId           String       @map("external_id")
   name                 String
-  setCode              String     @map("set_code")
-  setName              String     @map("set_name")
-  collectorNumber      String     @map("collector_number")
+  setCode              String       @map("set_code")
+  setName              String       @map("set_name")
+  collectorNumber      String       @map("collector_number")
   rarity               String
-  imageUrl             String     @map("image_url")
-  refPriceUsdCents     Int?       @map("ref_price_usd_cents")
-  refPriceFoilUsdCents Int?       @map("ref_price_foil_usd_cents")
+  imageUrl             String       @map("image_url")
+  refPriceUsdCents     Int?         @map("ref_price_usd_cents")
+  refPriceFoilUsdCents Int?         @map("ref_price_foil_usd_cents")
   metadata             Json
-  createdAt            DateTime   @default(now()) @map("created_at")
-  updatedAt            DateTime   @updatedAt @map("updated_at")
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
   listings             Listing[]
   bounties             Bounty[]
   lootItems            LootItem[]
+  priceWatches         PriceWatch[]
 
   @@unique([game, externalId])
   @@index([game, name])
@@ -495,14 +548,18 @@ model Listing {
   officialStore      Store?           @relation("OfficialInventory", fields: [officialStoreId], references: [id])
   lockedByCheckoutId String?          @map("locked_by_checkout_id")
   lockedByCheckout   QrCheckout?      @relation("ListingLock", fields: [lockedByCheckoutId], references: [id])
+  lockedByTradeId    String?          @map("locked_by_trade_id")
+  lockedByTrade      Trade?           @relation("TradeLock", fields: [lockedByTradeId], references: [id])
   createdAt          DateTime         @default(now()) @map("created_at")
   orders             Order[]
   checkoutItems      QrCheckoutItem[]
   cartItems          CartItem[]
   purchaseItems      CheckoutItem[]
   offerItems         OfferItem[]
-  auction            Auction?
-  bountyFulfillments Bounty[]
+  auctionItems       AuctionItem[]
+  lootItems          LootItem[]
+  tradeItems         TradeItem[]
+  priceWatchHits     PriceWatchHit[]
 
   @@index([status, createdAt])
   @@index([officialStoreId])
@@ -526,6 +583,7 @@ model Checkout {
   id                 String         @id @default(cuid())
   buyerId            String         @map("buyer_id")
   buyer              User           @relation(fields: [buyerId], references: [id])
+  source             CheckoutSource @default(CART)
   status             CheckoutStatus @default(PENDING_PAYMENT)
   totalCents         Int            @map("total_cents")
   walletAppliedCents Int            @map("wallet_applied_cents")
@@ -537,6 +595,8 @@ model Checkout {
   orders             Order[]
   payment            Payment?
   offer              Offer?
+  auction            Auction?
+  lootClaim          LootClaim?
   transactions       Transaction[]
 
   @@index([status, expiresAt])
@@ -586,6 +646,8 @@ model Order {
   pickupCode       String?        @unique @map("pickup_code")
   pickupPin        String?        @map("pickup_pin")
   depositDueAt     DateTime?      @map("deposit_due_at")
+  /// Same-day claim passes (Hora de Loot): the pickup QR stops working after this instant.
+  pickupDeadlineAt DateTime?      @map("pickup_deadline_at")
   createdAt        DateTime       @default(now()) @map("created_at")
   depositedAt      DateTime?      @map("deposited_at")
   completedAt      DateTime?      @map("completed_at")
@@ -596,6 +658,7 @@ model Order {
   @@index([status])
   @@index([buyerId])
   @@index([sellerId])
+  @@index([status, pickupDeadlineAt])
   @@map("orders")
 }
 
@@ -689,113 +752,315 @@ model OfferRevision {
 }
 
 model Auction {
-  id                 String        @id @default(cuid())
-  sellerId           String        @map("seller_id")
-  seller             User          @relation(fields: [sellerId], references: [id])
-  listingId          String        @unique @map("listing_id")
-  listing            Listing       @relation(fields: [listingId], references: [id])
-  storeId            String?       @map("store_id")
-  store              Store?        @relation(fields: [storeId], references: [id])
-  startingPriceCents Int           @map("starting_price_cents")
-  reservePriceCents  Int?          @map("reserve_price_cents")
-  minIncrementCents  Int           @default(1000) @map("min_increment_cents")
-  buyNowPriceCents   Int?          @map("buy_now_price_cents")
-  status             AuctionStatus @default(DRAFT)
-  startsAt           DateTime      @map("starts_at")
-  endsAt             DateTime      @map("ends_at")
-  winningBidId       String?       @unique @map("winning_bid_id")
-  winningBid         Bid?          @relation("WinningBid", fields: [winningBidId], references: [id])
-  createdAt          DateTime      @default(now()) @map("created_at")
-  bids               Bid[]         @relation("AuctionBids")
+  id                String        @id @default(cuid())
+  title             String
+  description       String?
+  sellerId          String        @map("seller_id")
+  seller            User          @relation("AuctionSeller", fields: [sellerId], references: [id])
+  createdById       String        @map("created_by_id")
+  createdBy         User          @relation("AuctionCreator", fields: [createdById], references: [id])
+  storeId           String        @map("store_id")
+  store             Store         @relation(fields: [storeId], references: [id])
+  startPriceCents   Int           @map("start_price_cents")
+  minIncrementCents Int           @map("min_increment_cents")
+  buyoutPriceCents  Int?          @map("buyout_price_cents")
+  currentBidCents   Int?          @map("current_bid_cents")
+  bidCount          Int           @default(0) @map("bid_count")
+  extensions        Int           @default(0)
+  /// Bumped on every state change; the live stream only pushes when it moves.
+  version           Int           @default(0)
+  status            AuctionStatus @default(LIVE)
+  startsAt          DateTime      @map("starts_at")
+  endsAt            DateTime      @map("ends_at")
+  originalEndsAt    DateTime      @map("original_ends_at")
+  winnerId          String?       @map("winner_id")
+  winner            User?         @relation("AuctionWinner", fields: [winnerId], references: [id])
+  winningBidId      String?       @unique @map("winning_bid_id")
+  winningBid        Bid?          @relation("WinningBid", fields: [winningBidId], references: [id])
+  wonByBuyout       Boolean       @default(false) @map("won_by_buyout")
+  checkoutId        String?       @unique @map("checkout_id")
+  checkout          Checkout?     @relation(fields: [checkoutId], references: [id])
+  closedReason      String?       @map("closed_reason")
+  closedAt          DateTime?     @map("closed_at")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  items             AuctionItem[]
+  bids              Bid[]         @relation("AuctionBids")
 
   @@index([status, endsAt])
+  @@index([sellerId, status])
   @@map("auctions")
 }
 
+/// Units moved out of a listing's stock into the auction (restocked if it does not sell).
+model AuctionItem {
+  id                 String  @id @default(cuid())
+  auctionId          String  @map("auction_id")
+  auction            Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  listingId          String  @map("listing_id")
+  listing            Listing @relation(fields: [listingId], references: [id])
+  quantity           Int
+  listUnitPriceCents Int     @map("list_unit_price_cents")
+
+  @@unique([auctionId, listingId])
+  @@map("auction_items")
+}
+
 model Bid {
-  id          String   @id @default(cuid())
-  auctionId   String   @map("auction_id")
-  auction     Auction  @relation("AuctionBids", fields: [auctionId], references: [id])
-  bidderId    String   @map("bidder_id")
-  bidder      User     @relation(fields: [bidderId], references: [id])
-  amountCents Int      @map("amount_cents")
-  createdAt   DateTime @default(now()) @map("created_at")
-  wonAuction  Auction? @relation("WinningBid")
+  id          String    @id @default(cuid())
+  auctionId   String    @map("auction_id")
+  auction     Auction   @relation("AuctionBids", fields: [auctionId], references: [id])
+  bidderId    String    @map("bidder_id")
+  bidder      User      @relation(fields: [bidderId], references: [id])
+  amountCents Int       @map("amount_cents")
+  status      BidStatus @default(ACTIVE)
+  extendedEnd Boolean   @default(false) @map("extended_end")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  wonAuction  Auction?  @relation("WinningBid")
 
   @@index([auctionId, amountCents])
+  @@index([bidderId])
   @@map("bids")
 }
 
 model LootEvent {
-  id          String          @id @default(cuid())
-  title       String
-  description String?
-  storeId     String?         @map("store_id")
-  store       Store?          @relation(fields: [storeId], references: [id])
-  status      LootEventStatus @default(DRAFT)
-  startsAt    DateTime        @map("starts_at")
-  endsAt      DateTime        @map("ends_at")
-  createdAt   DateTime        @default(now()) @map("created_at")
-  items       LootItem[]
+  id                 String          @id @default(cuid())
+  title              String
+  description        String?
+  imageUrl           String?         @map("image_url")
+  storeId            String          @map("store_id")
+  store              Store           @relation(fields: [storeId], references: [id])
+  createdById        String          @map("created_by_id")
+  createdBy          User            @relation(fields: [createdById], references: [id])
+  status             LootEventStatus @default(DRAFT)
+  startsAt           DateTime        @map("starts_at")
+  endsAt             DateTime        @map("ends_at")
+  maxItemsPerUser    Int             @default(1) @map("max_items_per_user")
+  /// Phase 5 (VIP): seconds before startsAt in which eligible users may already claim.
+  earlyAccessSeconds Int             @default(60) @map("early_access_seconds")
+  publishedAt        DateTime?       @map("published_at")
+  closedAt           DateTime?       @map("closed_at")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+  items              LootItem[]
+  claims             LootClaim[]
 
+  @@index([storeId, status, startsAt])
+  @@index([status, endsAt])
   @@map("loot_events")
 }
 
+/// Drop units are taken out of the store listing's stock when added; leftovers go back when the event ends.
 model LootItem {
-  id          String       @id @default(cuid())
-  eventId     String       @map("event_id")
-  event       LootEvent    @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  catalogId   String?      @map("catalog_id")
-  catalog     CardCatalog? @relation(fields: [catalogId], references: [id])
-  name        String
-  rarity      String
-  pointsCost  Int          @default(0) @map("points_cost")
-  claimedById String?      @map("claimed_by_id")
-  claimedBy   User?        @relation(fields: [claimedById], references: [id])
-  claimedAt   DateTime?    @map("claimed_at")
+  id              String      @id @default(cuid())
+  eventId         String      @map("event_id")
+  event           LootEvent   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  listingId       String      @map("listing_id")
+  listing         Listing     @relation(fields: [listingId], references: [id])
+  catalogId       String      @map("catalog_id")
+  catalog         CardCatalog @relation(fields: [catalogId], references: [id])
+  dropPriceCents  Int         @map("drop_price_cents")
+  totalQuantity   Int         @map("total_quantity")
+  /// Units RESERVED or PAID. Incremented atomically by the claim endpoint.
+  claimedQuantity Int         @default(0) @map("claimed_quantity")
+  soldQuantity    Int         @default(0) @map("sold_quantity")
+  returnedAt      DateTime?   @map("returned_at")
+  sortOrder       Int         @default(0) @map("sort_order")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  claims          LootClaim[]
 
+  @@unique([eventId, listingId])
   @@map("loot_items")
 }
 
+model LootClaim {
+  id         String          @id @default(cuid())
+  eventId    String          @map("event_id")
+  event      LootEvent       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  itemId     String          @map("item_id")
+  item       LootItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  userId     String          @map("user_id")
+  user       User            @relation(fields: [userId], references: [id])
+  status     LootClaimStatus @default(RESERVED)
+  priceCents Int             @map("price_cents")
+  expiresAt  DateTime        @map("expires_at")
+  checkoutId String?         @unique @map("checkout_id")
+  checkout   Checkout?       @relation(fields: [checkoutId], references: [id])
+  paidAt     DateTime?       @map("paid_at")
+  createdAt  DateTime        @default(now()) @map("created_at")
+
+  @@index([eventId, userId, status])
+  @@index([status, expiresAt])
+  @@map("loot_claims")
+}
+
 model Bounty {
-  id                 String       @id @default(cuid())
-  requesterId        String       @map("requester_id")
-  requester          User         @relation(fields: [requesterId], references: [id])
-  catalogId          String       @map("catalog_id")
-  catalog            CardCatalog  @relation(fields: [catalogId], references: [id])
-  minCondition       Condition    @default(LP) @map("min_condition")
+  id                 String         @id @default(cuid())
+  code               String         @unique
+  requesterId        String         @map("requester_id")
+  requester          User           @relation("BountyRequester", fields: [requesterId], references: [id])
+  catalogId          String         @map("catalog_id")
+  catalog            CardCatalog    @relation(fields: [catalogId], references: [id])
+  minCondition       Condition      @default(LP) @map("min_condition")
   language           Language?
   finish             Finish?
-  maxPriceCents      Int          @map("max_price_cents")
-  status             BountyStatus @default(OPEN)
-  fulfilledListingId String?      @map("fulfilled_listing_id")
-  fulfilledListing   Listing?     @relation(fields: [fulfilledListingId], references: [id])
-  expiresAt          DateTime     @map("expires_at")
-  createdAt          DateTime     @default(now()) @map("created_at")
+  rewardCents        Int            @map("reward_cents")
+  storeId            String         @map("store_id")
+  store              Store          @relation(fields: [storeId], references: [id])
+  note               String?
+  status             BountyStatus   @default(OPEN)
+  expiresAt          DateTime       @map("expires_at")
+  hunterId           String?        @map("hunter_id")
+  hunter             User?          @relation("BountyHunter", fields: [hunterId], references: [id])
+  claimedAt          DateTime?      @map("claimed_at")
+  depositCode        String?        @unique @map("deposit_code")
+  depositDueAt       DateTime?      @map("deposit_due_at")
+  depositedAt        DateTime?      @map("deposited_at")
+  validatedById      String?        @map("validated_by_id")
+  deliveredCondition Condition?     @map("delivered_condition")
+  deliveredLanguage  Language?      @map("delivered_language")
+  deliveredFinish    Finish?        @map("delivered_finish")
+  pickupCode         String?        @unique @map("pickup_code")
+  pickupPin          String?        @map("pickup_pin")
+  pickupDueAt        DateTime?      @map("pickup_due_at")
+  pickedUpAt         DateTime?      @map("picked_up_at")
+  completedAt        DateTime?      @map("completed_at")
+  releaseReason      ReleaseReason? @map("release_reason")
+  feeCents           Int            @default(0) @map("fee_cents")
+  taxWithheldCents   Int            @default(0) @map("tax_withheld_cents")
+  missedClaims       Int            @default(0) @map("missed_claims")
+  cancelReason       String?        @map("cancel_reason")
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+  transactions       Transaction[]
 
-  @@index([status, catalogId])
+  @@index([status, expiresAt])
+  @@index([status, depositDueAt])
+  @@index([status, pickupDueAt])
+  @@index([requesterId, status])
+  @@index([hunterId, status])
+  @@index([catalogId, status])
   @@map("bounties")
 }
 
 model Trade {
-  id                  String      @id @default(cuid())
-  proposerId          String      @map("proposer_id")
-  proposer            User        @relation("TradeProposer", fields: [proposerId], references: [id])
-  recipientId         String      @map("recipient_id")
-  recipient           User        @relation("TradeRecipient", fields: [recipientId], references: [id])
-  storeId             String?     @map("store_id")
-  store               Store?      @relation(fields: [storeId], references: [id])
-  status              TradeStatus @default(PROPOSED)
-  proposerCashCents   Int         @default(0) @map("proposer_cash_cents")
-  recipientCashCents  Int         @default(0) @map("recipient_cash_cents")
-  proposerListingIds  String[]    @map("proposer_listing_ids")
-  recipientListingIds String[]    @map("recipient_listing_ids")
-  message             String?
-  createdAt           DateTime    @default(now()) @map("created_at")
-  updatedAt           DateTime    @updatedAt @map("updated_at")
+  id                        String          @id @default(cuid())
+  code                      String          @unique
+  initiatorId               String          @map("initiator_id")
+  initiator                 User            @relation("TradeInitiator", fields: [initiatorId], references: [id])
+  counterpartyId            String          @map("counterparty_id")
+  counterparty              User            @relation("TradeCounterparty", fields: [counterpartyId], references: [id])
+  storeId                   String          @map("store_id")
+  store                     Store           @relation(fields: [storeId], references: [id])
+  status                    TradeStatus     @default(PROPOSED)
+  /// Positive: initiator pays the counterparty. Negative: counterparty pays the initiator.
+  cashDeltaCents            Int             @default(0) @map("cash_delta_cents")
+  turn                      TradeSide       @default(COUNTERPARTY)
+  revision                  Int             @default(1)
+  message                   String?
+  expiresAt                 DateTime        @map("expires_at")
+  acceptedAt                DateTime?       @map("accepted_at")
+  depositDueAt              DateTime?       @map("deposit_due_at")
+  feeCents                  Int             @default(0) @map("fee_cents")
+  initiatorDepositCode      String?         @unique @map("initiator_deposit_code")
+  counterpartyDepositCode   String?         @unique @map("counterparty_deposit_code")
+  initiatorDepositedAt      DateTime?       @map("initiator_deposited_at")
+  counterpartyDepositedAt   DateTime?       @map("counterparty_deposited_at")
+  initiatorValidatedById    String?         @map("initiator_validated_by_id")
+  counterpartyValidatedById String?         @map("counterparty_validated_by_id")
+  initiatorPickupCode       String?         @unique @map("initiator_pickup_code")
+  counterpartyPickupCode    String?         @unique @map("counterparty_pickup_code")
+  initiatorPickupPin        String?         @map("initiator_pickup_pin")
+  counterpartyPickupPin     String?         @map("counterparty_pickup_pin")
+  initiatorPickedUpAt       DateTime?       @map("initiator_picked_up_at")
+  counterpartyPickedUpAt    DateTime?       @map("counterparty_picked_up_at")
+  readyAt                   DateTime?       @map("ready_at")
+  pickupDueAt               DateTime?       @map("pickup_due_at")
+  completedAt               DateTime?       @map("completed_at")
+  releaseReason             ReleaseReason?  @map("release_reason")
+  failedSide                TradeSide?      @map("failed_side")
+  closedReason              String?         @map("closed_reason")
+  createdAt                 DateTime        @default(now()) @map("created_at")
+  updatedAt                 DateTime        @updatedAt @map("updated_at")
+  items                     TradeItem[]
+  revisions                 TradeRevision[]
+  lockedListings            Listing[]       @relation("TradeLock")
+  transactions              Transaction[]
 
-  @@index([recipientId, status])
+  @@index([initiatorId, status])
+  @@index([counterpartyId, status])
+  @@index([status, expiresAt])
+  @@index([status, depositDueAt])
+  @@index([status, pickupDueAt])
+  @@index([storeId, status])
   @@map("trades")
+}
+
+model TradeItem {
+  id             String    @id @default(cuid())
+  tradeId        String    @map("trade_id")
+  trade          Trade     @relation(fields: [tradeId], references: [id], onDelete: Cascade)
+  listingId      String    @map("listing_id")
+  listing        Listing   @relation(fields: [listingId], references: [id])
+  side           TradeSide
+  quantity       Int       @default(1)
+  unitPriceCents Int       @map("unit_price_cents")
+
+  @@unique([tradeId, listingId])
+  @@map("trade_items")
+}
+
+model TradeRevision {
+  id             String    @id @default(cuid())
+  tradeId        String    @map("trade_id")
+  trade          Trade     @relation(fields: [tradeId], references: [id], onDelete: Cascade)
+  revision       Int
+  actorSide      TradeSide @map("actor_side")
+  cashDeltaCents Int       @map("cash_delta_cents")
+  items          Json
+  message        String?
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@unique([tradeId, revision])
+  @@map("trade_revisions")
+}
+
+model PriceWatch {
+  id               String          @id @default(cuid())
+  userId           String          @map("user_id")
+  user             User            @relation(fields: [userId], references: [id])
+  catalogId        String          @map("catalog_id")
+  catalog          CardCatalog     @relation(fields: [catalogId], references: [id])
+  anyPrinting      Boolean         @default(false) @map("any_printing")
+  minCondition     Condition       @default(LP) @map("min_condition")
+  language         Language?
+  finish           Finish?
+  targetPriceCents Int?            @map("target_price_cents")
+  maxRefPct        Int?            @map("max_ref_pct")
+  active           Boolean         @default(true)
+  lastTriggeredAt  DateTime?       @map("last_triggered_at")
+  triggerCount     Int             @default(0) @map("trigger_count")
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+  hits             PriceWatchHit[]
+
+  @@index([catalogId, active])
+  @@index([userId, active])
+  @@map("price_watches")
+}
+
+model PriceWatchHit {
+  id         String     @id @default(cuid())
+  watchId    String     @map("watch_id")
+  watch      PriceWatch @relation(fields: [watchId], references: [id], onDelete: Cascade)
+  listingId  String     @map("listing_id")
+  listing    Listing    @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  priceCents Int        @map("price_cents")
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  @@unique([watchId, listingId])
+  @@map("price_watch_hits")
 }
 
 model Dispute {

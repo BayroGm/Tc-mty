@@ -11,12 +11,29 @@ export type TxTypeName =
   | "QR_PURCHASE"
   | "QR_SALE"
   | "PAYOUT_HOLD"
-  | "PAYOUT_REVERSAL";
+  | "PAYOUT_REVERSAL"
+  | "BOUNTY_HOLD"
+  | "BOUNTY_REFUND"
+  | "TRADE_HOLD"
+  | "TRADE_REFUND"
+  | "TRADE_PAYOUT"
+  | "TRADE_FEE";
 
 export class LedgerError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "LedgerError";
+  }
+}
+
+/** Domain error carrying an explicit HTTP status (404 not found, 409 state conflict, 422 business rule). */
+export class DomainError extends LedgerError {
+  constructor(
+    message: string,
+    readonly status: 404 | 409 | 422 = 422,
+  ) {
+    super(message);
+    this.name = "DomainError";
   }
 }
 
@@ -30,6 +47,8 @@ export type LedgerEntryInput = {
   payoutRequestId?: string;
   checkoutId?: string;
   paymentId?: string;
+  bountyId?: string;
+  tradeId?: string;
   taxWithheldCents?: number;
   createdAt?: Date;
 };
@@ -64,6 +83,8 @@ export async function postLedgerEntry(tx: LedgerClient, input: LedgerEntryInput)
       payoutRequestId: input.payoutRequestId,
       checkoutId: input.checkoutId,
       paymentId: input.paymentId,
+      bountyId: input.bountyId,
+      tradeId: input.tradeId,
       taxWithheldCents: input.taxWithheldCents ?? 0,
       createdAt: input.createdAt,
     },

@@ -6,6 +6,10 @@ import { formatMXN } from "@/lib/config";
 import { withholdingFor } from "@/lib/tax";
 import { releaseCheckout } from "@/lib/checkout";
 import { expireOffers } from "@/lib/offers";
+import { processDueAuctions } from "@/lib/auctions";
+import { endDueLootEvents, expireLootPickups, releaseExpiredLootClaims } from "@/lib/loot";
+import { processBounties } from "@/lib/bounties";
+import { processTrades } from "@/lib/trades";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 
 export type CleanupSummary = {
@@ -15,6 +19,17 @@ export type CleanupSummary = {
   expiredCheckouts: string[];
   expiredPurchases: string[];
   expiredOffers: string[];
+  closedAuctions: string[];
+  unpaidAuctions: string[];
+  expiredLootClaims: string[];
+  endedLootEvents: string[];
+  expiredLootPickups: string[];
+  expiredBounties: string[];
+  lapsedBountyClaims: string[];
+  releasedBounties: string[];
+  expiredTrades: string[];
+  failedTrades: string[];
+  completedTrades: string[];
   unlockedListings: number;
   errors: string[];
 };
@@ -30,7 +45,7 @@ const HOUR = 3600_000;
 export async function runCleanup(trigger: "cron" | "admin", now = new Date()): Promise<CleanupSummary> {
   const settings = await getSettings();
   const run = await db.cronRun.create({ data: { job: "cleanup", trigger } });
-  const summary: CleanupSummary = { ranAt: now.toISOString(), expiredOrders: [], autoReleasedOrders: [], expiredCheckouts: [], expiredPurchases: [], expiredOffers: [], unlockedListings: 0, errors: [] };
+  const summary: CleanupSummary = { ranAt: now.toISOString(), expiredOrders: [], autoReleasedOrders: [], expiredCheckouts: [], expiredPurchases: [], expiredOffers: [], closedAuctions: [], unpaidAuctions: [], expiredLootClaims: [], endedLootEvents: [], expiredLootPickups: [], expiredBounties: [], lapsedBountyClaims: [], releasedBounties: [], expiredTrades: [], failedTrades: [], completedTrades: [], unlockedListings: 0, errors: [] };
   const outbox: NotificationInput[] = [];
 
   try {
@@ -88,7 +103,7 @@ export async function runCleanup(trigger: "cron" | "admin", now = new Date()): P
 
     const pickupCutoff = new Date(now.getTime() - settings.pickupWindowHours * HOUR);
     const unclaimed = await db.order.findMany({
-      where: { channel: "ONLINE", status: "READY_FOR_PICKUP", depositedAt: { lte: pickupCutoff } },
+      where: { channel: "ONLINE", status: "READY_FOR_PICKUP", depositedAt: { lte: pickupCutoff }, pickupDeadlineAt: null },
       include: { listing: { include: { catalog: true } }, store: true, seller: true },
     });
 
@@ -169,11 +184,71 @@ export async function runCleanup(trigger: "cron" | "admin", now = new Date()): P
       summary.errors.push(`ofertas: ${error instanceof Error ? error.message : "error"}`);
     }
 
-    const stalePurchases = await db.checkout.findMany({ where: { status: "PENDING_PAYMENT", expiresAt: { lte: now } } });
+    try {
+      const auctions = await processDueAuctions(now);
+      summary.closedAuctions = auctions.closed;
+      summary.errors.push(...auctions.errors);
+    } catch (error) {
+      summary.errors.push(`subastas: ${error instanceof Error ? error.message : "error"}`);
+    }
+
+    try {
+      summary.expiredLootClaims = (await releaseExpiredLootClaims(now)).released;
+      summary.endedLootEvents = (await endDueLootEvents(now)).ended;
+      summary.expiredLootPickups = (await expireLootPickups(now)).expired;
+    } catch (error) {
+      summary.errors.push(`hora de loot: ${error instanceof Error ? error.message : "error"}`);
+    }
+
+    try {
+      const bounties = await processBounties(now);
+      summary.expiredBounties = bounties.expired;
+      summary.lapsedBountyClaims = bounties.lapsed;
+      summary.releasedBounties = bounties.autoReleased;
+      summary.errors.push(...bounties.errors);
+    } catch (error) {
+      summary.errors.push(`bounties: ${error instanceof Error ? error.message : "error"}`);
+    }
+
+    try {
+      const trades = await processTrades(now);
+      summary.expiredTrades = trades.expired;
+      summary.failedTrades = trades.failed;
+      summary.completedTrades = trades.autoCompleted;
+      summary.errors.push(...trades.errors);
+    } catch (error) {
+      summary.errors.push(`intercambios: ${error instanceof Error ? error.message : "error"}`);
+    }
+
+    const stalePurchases = await db.checkout.findMany({ where: { status: "PENDING_PAYMENT", expiresAt: { lte: now } }, include: { auction: true } });
     for (const checkout of stalePurchases) {
       try {
         const released = await db.$transaction((tx) => releaseCheckout(tx, checkout.id, "EXPIRED"));
         if (!released) continue;
+        if (checkout.source === "LOOT") {
+          summary.expiredLootClaims.push(checkout.id);
+          continue;
+        }
+        if (checkout.auction) {
+          summary.unpaidAuctions.push(checkout.auction.id);
+          outbox.push(
+            {
+              userId: checkout.buyerId,
+              event: "AUCTION_PAYMENT_EXPIRED",
+              title: "Perdiste la subasta por falta de pago",
+              body: `No pagaste ${checkout.auction.title} (${formatMXN(checkout.totalCents)}) en 24 h. La subasta se canceló.`,
+              href: `/subastas/${checkout.auction.id}`,
+            },
+            {
+              userId: checkout.auction.sellerId,
+              event: "AUCTION_PAYMENT_EXPIRED",
+              title: "El ganador no pagó",
+              body: `${checkout.auction.title} se canceló porque el ganador no pagó en 24 h. Las cartas regresaron a tu inventario.`,
+              href: `/subastas/${checkout.auction.id}`,
+            },
+          );
+          continue;
+        }
         summary.expiredPurchases.push(checkout.id);
         outbox.push({
           userId: checkout.buyerId,

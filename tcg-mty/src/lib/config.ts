@@ -39,6 +39,18 @@ export const CONDITION_LABEL: Record<string, string> = {
 
 export const CONDITION_FACTOR: Record<string, number> = { NM: 1, LP: 0.88, MP: 0.72, HP: 0.55 };
 
+/** Higher is better: NM > LP > MP > HP. */
+export const CONDITION_RANK: Record<string, number> = { NM: 4, LP: 3, MP: 2, HP: 1 };
+
+export function meetsCondition(actual: string, minimum: string) {
+  return (CONDITION_RANK[actual] ?? 0) >= (CONDITION_RANK[minimum] ?? 0);
+}
+
+/** Conditions that satisfy a minimum, e.g. LP → [NM, LP]. */
+export function conditionsAtLeast(minimum: string): ("NM" | "LP" | "MP" | "HP")[] {
+  return CONDITIONS.filter((c) => meetsCondition(c, minimum));
+}
+
 export function feeFor(amountCents: number, bps: number) {
   return Math.round((amountCents * bps) / 10000);
 }

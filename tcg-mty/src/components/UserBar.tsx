@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bell, HandCoins, LogIn, LogOut, ShoppingCart, User, Wallet } from "lucide-react";
+import { ArrowLeftRight, Bell, BellRing, Crosshair, HandCoins, LogIn, LogOut, ShoppingCart, User, Wallet, Hammer, Sparkles } from "lucide-react";
 import { db } from "@/lib/db";
 import { getOptionalUser } from "@/lib/session";
 import { formatMXN } from "@/lib/config";
@@ -82,8 +82,23 @@ async function SignedIn({ user }: { user: NonNullable<Awaited<ReturnType<typeof 
           <Link href="/perfil" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
             <User className="size-4 text-white/50" /> Mi perfil
           </Link>
+          <Link href="/subastas" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+            <Hammer className="size-4 text-white/50" /> Subastas
+          </Link>
+          <Link href="/loot" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+            <Sparkles className="size-4 text-white/50" /> Hora de Loot
+          </Link>
           <Link href="/ofertas" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
             <HandCoins className="size-4 text-white/50" /> Mis ofertas
+          </Link>
+          <Link href="/bounties" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+            <Crosshair className="size-4 text-white/50" /> Se Busca · Bounties
+          </Link>
+          <Link href="/intercambios" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+            <ArrowLeftRight className="size-4 text-white/50" /> Intercambios
+          </Link>
+          <Link href="/watchlist" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+            <BellRing className="size-4 text-white/50" /> Watchlist
           </Link>
           <Link href="/wallet" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
             <Wallet className="size-4 text-white/50" /> Wallet · {formatMXN(user.wallet?.balanceCents ?? 0)}

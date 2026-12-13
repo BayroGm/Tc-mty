@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, TrendingUp } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, CheckCircle2, Lock, ShieldCheck, TrendingUp } from "lucide-react";
 import { db } from "@/lib/db";
 import { getOptionalUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
@@ -10,9 +10,10 @@ import { referenceUsdCents } from "@/lib/listings";
 import { CONDITION_LABEL, FOIL_LABEL, GAME_LABEL, LANGUAGE_LABEL, feeFor, formatBps, formatMXN, formatUSD } from "@/lib/config";
 import { CardImage } from "@/components/CardImage";
 import { ConditionBadge, FinishBadge, GameBadge, IndexedBadge, LanguageBadge } from "@/components/CardBadges";
-import { Avatar, PageSkeleton, Panel } from "@/components/ui";
+import { Avatar, PageSkeleton, Panel, btn } from "@/components/ui";
 import { AddToCartPanel } from "@/components/AddToCartPanel";
 import { OfferComposer } from "@/components/OfferComposer";
+import { PriceAlertButton } from "@/components/PriceAlertButton";
 import { unlockedListingWhere } from "@/lib/listings";
 
 export default function CardPage(props: PageProps<"/carta/[id]">) {
@@ -110,6 +111,29 @@ async function CardDetail({ params, searchParams }: PageProps<"/carta/[id]">) {
           ) : refUsd ? (
             <p className="mt-1.5 text-xs text-white/40">Precio fijo en MXN · Referencia de mercado: {formatUSD(refUsd)} (≈ {formatMXN(Math.round(refUsd * settings.usdToMxnRate))})</p>
           ) : null}
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            <PriceAlertButton
+              card={{
+                game: card.game,
+                externalId: card.externalId,
+                name: card.name,
+                setCode: card.setCode,
+                refPriceUsdCents: card.refPriceUsdCents,
+                refPriceFoilUsdCents: card.refPriceFoilUsdCents,
+                finishes: [...new Set([listing.finish, ...(card.refPriceUsdCents ? (["NORMAL"] as const) : []), ...(card.refPriceFoilUsdCents ? (["FOIL"] as const) : [])])],
+              }}
+              rate={settings.usdToMxnRate}
+              signedIn={Boolean(user)}
+              callbackUrl={`/carta/${listing.id}`}
+              defaults={{ condition: listing.condition, finish: listing.finish, targetCents: listing.priceCents }}
+            />
+            {available && !mine && !listing.officialStoreId && (
+              <Link href={user ? `/intercambios/nuevo?listing=${listing.id}` : `/login?callbackUrl=${encodeURIComponent(`/intercambios/nuevo?listing=${listing.id}`)}`} className={btn.secondary}>
+                <ArrowLeftRight className="size-4" /> Proponer intercambio
+              </Link>
+            )}
+          </div>
 
           <div className="mt-6 grid gap-4 lg:grid-cols-2">
             <Panel className="p-4">

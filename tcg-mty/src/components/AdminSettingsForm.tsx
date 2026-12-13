@@ -18,6 +18,7 @@ type SettingsValues = {
   pickupWindowHours: number;
   qrCheckoutTtlMinutes: number;
   minPayoutPesos: number;
+  tradeFeePesos: number;
 };
 
 const FIELDS: { key: keyof SettingsValues; label: string; hint: string; step: string; asPercent?: boolean }[] = [
@@ -33,6 +34,7 @@ const FIELDS: { key: keyof SettingsValues; label: string; hint: string; step: st
   { key: "pickupWindowHours", label: "Ventana de recolección (h)", hint: "Después se libera el Escrow", step: "1" },
   { key: "qrCheckoutTtlMinutes", label: "Vigencia QR de mesa (min)", hint: "Tiempo que se apartan las cartas", step: "1" },
   { key: "minPayoutPesos", label: "Retiro mínimo (MXN)", hint: "Para solicitudes SPEI", step: "1" },
+  { key: "tradeFeePesos", label: "Comisión por intercambio (MXN)", hint: "Fija, se cobra a cada usuario del trade", step: "1" },
 ];
 
 export function AdminSettingsForm({ settings, updatedAt }: { settings: SettingsValues; updatedAt: string }) {
@@ -59,6 +61,7 @@ export function AdminSettingsForm({ settings, updatedAt }: { settings: SettingsV
         pickupWindowHours: Math.round(Number(values.pickupWindowHours)),
         qrCheckoutTtlMinutes: Math.round(Number(values.qrCheckoutTtlMinutes)),
         minPayoutPesos: Number(values.minPayoutPesos),
+        tradeFeePesos: Number(values.tradeFeePesos),
       });
       setFeedback(res);
     });

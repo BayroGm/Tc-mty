@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   pickupWindowHours: 168,
   qrCheckoutTtlMinutes: 30,
   minPayoutCents: 20000,
+  tradeFeeCents: 2500,
 };
 
 export async function getSettings() {

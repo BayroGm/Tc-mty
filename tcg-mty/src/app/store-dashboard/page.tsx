@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { Boxes, PackageCheck, ScanLine, Store, Wallet } from "lucide-react";
+import { Boxes, PackageCheck, ScanLine, Sparkles, Store, Wallet } from "lucide-react";
 import { db } from "@/lib/db";
 import { COUNTER_ROLES, requireRole } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
@@ -8,7 +8,7 @@ import { ensureStoreAccount, resolveManagedStore } from "@/lib/stores";
 import { maskClabe } from "@/lib/clabe";
 import { TAX_REGIMES } from "@/lib/tax";
 import { formatMXN } from "@/lib/config";
-import { PageHeader, PageSkeleton, Panel, input } from "@/components/ui";
+import { PageHeader, PageSkeleton, Panel, btn, input } from "@/components/ui";
 import { StatusBadge } from "@/components/CardBadges";
 import { StoreBankForm, StoreCsvImporter, StoreFiscalForm, StoreInventoryRow, StorePayoutForm } from "@/components/StorePortal";
 
@@ -56,6 +56,16 @@ async function StoreDashboard({ searchParams }: PageProps<"/store-dashboard">) {
         eyebrow="Portal de tienda oficial"
         title={store.name}
         description={`${store.address} · ${store.hours}. El inventario de la tienda se vende con entrega inmediata: los pedidos nacen "Listos para recoger".`}
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Link href={slug ? `/store-dashboard/loot?store=${slug}` : "/store-dashboard/loot"} className={btn.primary}>
+              <Sparkles className="size-4" /> Hora de Loot
+            </Link>
+            <Link href="/subastas/nueva" className={btn.secondary}>
+              Subastar inventario
+            </Link>
+          </div>
+        }
       />
 
       {stores.length > 0 && (

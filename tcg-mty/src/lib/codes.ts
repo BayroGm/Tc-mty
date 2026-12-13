@@ -22,6 +22,39 @@ export function pickupCode() {
   return `RET-${randomCode(6)}`;
 }
 
+export function bountyCode() {
+  return `SEB-${randomCode(5)}`;
+}
+
+export function bountyDepositCode() {
+  return `BDP-${randomCode(6)}`;
+}
+
+export function bountyPickupCode() {
+  return `BRT-${randomCode(6)}`;
+}
+
+export function tradeCode() {
+  return `TRD-${randomCode(5)}`;
+}
+
+export function tradeDepositCode() {
+  return `TDP-${randomCode(6)}`;
+}
+
+export function tradePickupCode() {
+  return `TRT-${randomCode(6)}`;
+}
+
+export type CounterCodeKind = "ORDER" | "BOUNTY" | "TRADE";
+
+/** Routes a scanned/typed code to the counter tab that handles it. */
+export function counterCodeKind(code: string): CounterCodeKind {
+  if (/^(SEB|BDP|BRT)-/.test(code)) return "BOUNTY";
+  if (/^(TRD|TDP|TRT)-/.test(code)) return "TRADE";
+  return "ORDER";
+}
+
 export function binderCode() {
   return `MESA-${randomCode(5)}`;
 }

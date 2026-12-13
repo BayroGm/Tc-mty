@@ -6,12 +6,12 @@ import { db } from "@/lib/db";
 import { COUNTER_ROLES, SELLER_ROLES, getCurrentUser, hasRole } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { LedgerError, postLedgerEntryForUser } from "@/lib/ledger";
-import { catalogPrintings } from "@/lib/catalog";
-import { referenceUsdCents, unlockedListingWhere } from "@/lib/listings";
+import { createListingForUser, type CreateListingInput } from "@/lib/listing-service";
+import { unlockedListingWhere } from "@/lib/listings";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 import { withholdingFor } from "@/lib/tax";
 import { addDisputeEvidence, openOrderDispute, sanitizeEvidence } from "@/lib/disputes";
-import { CONDITIONS, FINISHES, GAMES, LANGUAGES, feeFor, formatMXN, indexedPriceCents, type GameId } from "@/lib/config";
+import { feeFor, formatMXN } from "@/lib/config";
 import { binderCode, orderCode, parseScannedCode } from "@/lib/codes";
 
 export type ActionResult = { ok: boolean; message: string; orderId?: string };
@@ -32,87 +32,16 @@ export async function markNotificationsRead() {
 
 /* ---------------- Listings ---------------- */
 
-export async function createListing(input: {
-  game: string;
-  externalId: string;
-  name: string;
-  language: string;
-  condition: string;
-  finish: string;
-  pricingMode: string;
-  pricePesos: number;
-  indexPct: number;
-  quantity: number;
-  storeId: string;
-  notes: string;
-}): Promise<ActionResult> {
+export async function createListing(input: CreateListingInput): Promise<ActionResult> {
   const user = await getCurrentUser();
-  if (!hasRole(user, SELLER_ROLES)) return { ok: false, message: "Activa tu cuenta de vendedor en tu perfil para publicar." };
-  const settings = await getSettings();
-  if (!GAMES.includes(input.game as GameId)) return { ok: false, message: "Juego inválido." };
-  if (!LANGUAGES.includes(input.language as never)) return { ok: false, message: "Idioma inválido." };
-  if (!CONDITIONS.includes(input.condition as never)) return { ok: false, message: "Condición inválida." };
-  if (!FINISHES.includes(input.finish as never)) return { ok: false, message: "Acabado inválido." };
-  const store = await db.store.findFirst({ where: { id: input.storeId, active: true } });
-  if (!store) return { ok: false, message: "Selecciona una tienda de entrega." };
-
-  let candidates;
+  let listingId: string;
   try {
-    candidates = await catalogPrintings(input.game as GameId, input.name);
-  } catch {
-    return { ok: false, message: "No se pudo verificar la carta con el proveedor del catálogo. Intenta de nuevo." };
+    listingId = (await createListingForUser(user, input)).id;
+  } catch (error) {
+    return failure(error);
   }
-  const candidate = candidates.find((c) => c.externalId === input.externalId);
-  if (!candidate) return { ok: false, message: "No encontramos esa impresión en el catálogo." };
-  if (!candidate.finishes.includes(input.finish as "NORMAL" | "FOIL")) return { ok: false, message: "Esa impresión no existe con ese acabado." };
-
-  const { finishes: _finishes, ...catalogData } = candidate;
-  void _finishes;
-  const catalog = await db.cardCatalog.upsert({
-    where: { game_externalId: { game: candidate.game, externalId: candidate.externalId } },
-    create: catalogData,
-    update: {
-      name: candidate.name,
-      setCode: candidate.setCode,
-      setName: candidate.setName,
-      collectorNumber: candidate.collectorNumber,
-      rarity: candidate.rarity,
-      imageUrl: candidate.imageUrl,
-      refPriceUsdCents: candidate.refPriceUsdCents,
-      refPriceFoilUsdCents: candidate.refPriceFoilUsdCents,
-      metadata: candidate.metadata,
-    },
-  });
-
-  let priceCents: number;
-  const indexPct = Math.round(input.indexPct);
-  if (input.pricingMode === "INDEXED_USD") {
-    const ref = referenceUsdCents(catalog, input.finish);
-    if (!ref) return { ok: false, message: "Esta impresión no tiene precio USD de referencia; usa precio fijo en MXN." };
-    if (!(indexPct >= 50 && indexPct <= 200)) return { ok: false, message: "El índice debe estar entre 50% y 200%." };
-    priceCents = indexedPriceCents(ref, settings.usdToMxnRate, indexPct);
-  } else {
-    if (!(input.pricePesos >= 5 && input.pricePesos <= 1_000_000)) return { ok: false, message: "El precio debe estar entre $5 y $1,000,000 MXN." };
-    priceCents = Math.round(input.pricePesos * 100);
-  }
-
-  const listing = await db.listing.create({
-    data: {
-      sellerId: user.id,
-      catalogId: catalog.id,
-      language: input.language as "EN" | "ES" | "JP",
-      condition: input.condition as "NM" | "LP" | "MP" | "HP",
-      finish: input.finish as "NORMAL" | "FOIL",
-      pricingMode: input.pricingMode === "INDEXED_USD" ? "INDEXED_USD" : "FIXED_MXN",
-      indexPct: input.pricingMode === "INDEXED_USD" ? indexPct : 100,
-      priceCents,
-      quantity: Math.min(Math.max(Math.floor(input.quantity) || 1, 1), 99),
-      notes: input.notes.trim().slice(0, 240) || null,
-      preferredStoreId: store.id,
-    },
-  });
   revalidatePath("/", "layout");
-  redirect(`/carta/${listing.id}?publicada=1`);
+  redirect(`/carta/${listingId}?publicada=1`);
 }
 
 export async function setListingPaused(listingId: string, paused: boolean): Promise<ActionResult> {
@@ -168,6 +97,7 @@ export async function lookupCounterCode(raw: string) {
       amountCents: order.amountCents,
       feeCents: order.feeCents,
       feeRateBps: order.feeRateBps,
+      pickupDeadlineAt: order.pickupDeadlineAt?.toISOString() ?? null,
       buyerName: order.buyer.name ?? order.buyer.email ?? "Comprador",
       sellerName: order.seller.name ?? order.seller.email ?? "Vendedor",
       storeName: order.store?.name ?? "",
@@ -211,6 +141,7 @@ export async function confirmPickup(orderId: string, pin: string): Promise<Actio
       if (order.status === "DISPUTED") throw new LedgerError("Este pedido está en disputa: no lo entregues hasta que administración lo resuelva.");
       if (order.status === "ESCROW_HELD") throw new LedgerError("El vendedor aún no deposita la carta en tienda.");
       if (order.pickedUpAt) throw new LedgerError("Esta carta ya fue entregada.");
+      if (order.pickupDeadlineAt && order.pickupDeadlineAt <= new Date()) throw new LedgerError("Este pase de Loot venció: solo era válido el mismo día de la compra.");
       if (order.pickupPin !== pin.trim()) throw new LedgerError("PIN incorrecto. Pide al comprador su PIN de 4 dígitos.");
 
       if (order.status === "COMPLETED" && order.releaseReason === "AUTO_EXPIRY") {

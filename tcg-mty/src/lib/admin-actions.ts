@@ -87,6 +87,7 @@ export async function updateSettings(input: {
   checkoutTtlMinutes: number;
   minPayoutPesos: number;
   minTopUpPesos: number;
+  tradeFeePesos: number;
 }) {
   return guarded(async (admin) => {
     const rate = Number(input.usdToMxnRate);
@@ -99,6 +100,7 @@ export async function updateSettings(input: {
     if (!intIn(input.depositDeadlineHours, 1, 720) || !intIn(input.pickupWindowHours, 1, 2160)) throw new LedgerError("Revisa los plazos en horas.");
     if (!intIn(input.qrCheckoutTtlMinutes, 1, 1440) || !intIn(input.checkoutTtlMinutes, 15, 10080)) throw new LedgerError("Revisa las vigencias en minutos.");
     if (!(input.minPayoutPesos >= 1) || !(input.minTopUpPesos >= 10)) throw new LedgerError("Revisa los montos mínimos.");
+    if (!(input.tradeFeePesos >= 0 && input.tradeFeePesos <= 1000)) throw new LedgerError("La comisión por intercambio debe estar entre $0 y $1,000 MXN.");
 
     const before = await getSettings();
     await db.systemSettings.update({
@@ -116,6 +118,7 @@ export async function updateSettings(input: {
         checkoutTtlMinutes: input.checkoutTtlMinutes,
         minPayoutCents: Math.round(input.minPayoutPesos * 100),
         minTopUpCents: Math.round(input.minTopUpPesos * 100),
+        tradeFeeCents: Math.round(input.tradeFeePesos * 100),
         updatedById: admin.id,
       },
     });

@@ -44,7 +44,8 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
 
   const open = order.status === "ESCROW_HELD" || order.status === "READY_FOR_PICKUP";
   const payout = order.amountCents - order.feeCents;
-  const canPickup = order.channel === "ONLINE" && !order.pickedUpAt && (order.status === "READY_FOR_PICKUP" || order.releaseReason === "AUTO_EXPIRY");
+  const lootPassExpired = pastDeadline(order.pickupDeadlineAt);
+  const canPickup = order.channel === "ONLINE" && !order.pickedUpAt && !lootPassExpired && (order.status === "READY_FOR_PICKUP" || order.releaseReason === "AUTO_EXPIRY");
 
   const steps = [
     { label: "Pago retenido en Escrow", done: true, at: fmtDate(order.createdAt) },
@@ -126,7 +127,14 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
         <div className="space-y-4">
           {order.channel === "ONLINE" && isBuyer && (
             <Panel className="p-5">
-              <p className="mb-1 text-xs font-semibold tracking-wider text-sky-300 uppercase">QR de Retiro (Comprador)</p>
+              <p className="mb-1 text-xs font-semibold tracking-wider text-sky-300 uppercase">{order.pickupDeadlineAt ? "Pase QR de Reclamo · Hora de Loot" : "QR de Retiro (Comprador)"}</p>
+              {order.pickupDeadlineAt && order.status === "READY_FOR_PICKUP" && (
+                <p className="mb-3 rounded-xl border border-gold/30 bg-gold/10 px-3 py-2 text-xs text-gold">
+                  Válido solo hoy: recógelo antes de las{" "}
+                  {new Intl.DateTimeFormat("es-MX", { timeStyle: "short", timeZone: "America/Monterrey" }).format(order.pickupDeadlineAt)} en {order.store?.name}. Si no, se cancela y te
+                  reembolsamos a tu Wallet.
+                </p>
+              )}
               <p className="mb-4 text-sm text-white/55">
                 {order.status === "READY_FOR_PICKUP"
                   ? `Tu carta ya está en ${order.store?.name}. Muestra este QR y di tu PIN en mostrador.`
@@ -234,4 +242,8 @@ async function OrderDetail({ params, searchParams }: PageProps<"/pedidos/[id]">)
       </div>
     </div>
   );
+}
+
+function pastDeadline(deadline: Date | null) {
+  return Boolean(deadline && deadline.getTime() <= Date.now());
 }

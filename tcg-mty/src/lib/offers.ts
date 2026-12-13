@@ -183,6 +183,7 @@ export async function respondToOffer(actor: Actor, offerId: string, response: Of
       walletAppliedCents: walletApplied,
       settings,
       description: "Oferta aceptada",
+      source: "OFFER",
     });
     await tx.offer.update({ where: { id: offer.id }, data: { checkoutId: opened.checkoutId } });
     await tx.offerRevision.create({ data: { offerId: offer.id, actor: side, amountCents: agreed, message: "Aceptada" } });

@@ -110,6 +110,7 @@ async function Admin() {
               pickupWindowHours: settings.pickupWindowHours,
               qrCheckoutTtlMinutes: settings.qrCheckoutTtlMinutes,
               minPayoutPesos: settings.minPayoutCents / 100,
+              tradeFeePesos: settings.tradeFeeCents / 100,
             }}
             updatedAt={fmt.format(settings.updatedAt)}
           />
