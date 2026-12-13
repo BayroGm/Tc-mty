@@ -20,14 +20,15 @@ export default function NewTradePage(props: PageProps<"/intercambios/nuevo">) {
 async function NewTrade({ searchParams }: PageProps<"/intercambios/nuevo">) {
   const [sp, user, settings] = await Promise.all([searchParams, getCurrentUser(), getSettings()]);
   const listingId = typeof sp.listing === "string" ? sp.listing : null;
-  const handle = typeof sp.con === "string" ? sp.con.replace(/^@/, "") : null;
+  const handle = typeof sp.con === "string" ? sp.con.replace(/^@/, "").toLowerCase() : null;
+  const preselected = typeof sp.listings === "string" ? sp.listings.split(",").filter(Boolean).slice(0, 12) : [];
 
   const seed = listingId ? await db.listing.findUnique({ where: { id: listingId }, include: { seller: true } }) : null;
   const counterparty = seed?.seller ?? (handle ? await db.user.findUnique({ where: { handle } }) : null);
   const isStoreAccount = counterparty ? Boolean(await db.store.findFirst({ where: { accountUserId: counterparty.id }, select: { id: true } })) : false;
 
   const back = (
-    <Link href={listingId ? `/carta/${listingId}` : "/intercambios"} className="mb-4 inline-flex items-center gap-1.5 text-sm text-white/55 hover:text-white">
+    <Link href={listingId ? `/carta/${listingId}` : handle ? `/@${handle}` : "/intercambios"} className="mb-4 inline-flex items-center gap-1.5 text-sm text-white/55 hover:text-white">
       <ArrowLeft className="size-4" /> Volver
     </Link>
   );
@@ -63,7 +64,9 @@ async function NewTrade({ searchParams }: PageProps<"/intercambios/nuevo">) {
     db.store.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true, zone: true } }),
   ]);
   const name = counterparty.handle ? `@${counterparty.handle}` : (counterparty.name ?? "Usuario");
-  const initialTheirs = seed && theirs.some((l) => l.id === seed.id) ? { [seed.id]: 1 } : {};
+  const wanted = new Set([...(seed ? [seed.id] : []), ...preselected]);
+  const initialTheirs = Object.fromEntries(theirs.filter((l) => wanted.has(l.id)).map((l) => [l.id, 1]));
+  const firstPick = theirs.find((l) => wanted.has(l.id));
 
   return (
     <div>
@@ -84,7 +87,7 @@ async function NewTrade({ searchParams }: PageProps<"/intercambios/nuevo">) {
         theirListings={theirs}
         initialTheirs={initialTheirs}
         stores={stores}
-        initialStoreId={seed?.preferredStoreId ?? stores[0]?.id ?? ""}
+        initialStoreId={seed?.preferredStoreId ?? firstPick?.preferredStoreId ?? stores[0]?.id ?? ""}
         feeCents={settings.tradeFeeCents}
         balanceCents={user.wallet?.balanceCents ?? 0}
         maxCashCents={TRADE_MAX_CASH_CENTS}

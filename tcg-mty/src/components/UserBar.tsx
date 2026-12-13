@@ -1,9 +1,11 @@
 import Link from "next/link";
-import { ArrowLeftRight, Bell, BellRing, Crosshair, HandCoins, LogIn, LogOut, ShoppingCart, User, Wallet, Hammer, Sparkles } from "lucide-react";
+import { ArrowLeftRight, Bell, BellRing, Crosshair, FolderOpen, HandCoins, LogIn, LogOut, Settings, ShoppingCart, User, Wallet, Hammer, Sparkles } from "lucide-react";
 import { db } from "@/lib/db";
 import { getOptionalUser } from "@/lib/session";
 import { formatMXN } from "@/lib/config";
 import { signOutAction } from "@/lib/auth-actions";
+import { CelebrationWatcher } from "@/components/xp/CelebrationWatcher";
+import { LevelPill, XpBar } from "@/components/xp/LevelBadges";
 
 const ROLE_LABEL: Record<string, string> = {
   BUYER: "Comprador",
@@ -47,6 +49,10 @@ async function SignedIn({ user }: { user: NonNullable<Awaited<ReturnType<typeof 
 
   return (
     <>
+      <CelebrationWatcher />
+      <Link href="/perfil#nivel" className="hidden sm:block" aria-label={`Nivel ${user.level}`}>
+        <LevelPill level={user.level} />
+      </Link>
       <Link href="/carrito" className="relative grid size-9 place-items-center rounded-full text-white/60 hover:bg-white/[0.07] hover:text-white" aria-label={`Carrito (${cart})`}>
         <ShoppingCart className="size-4" />
         {cart > 0 && <span className="absolute -top-0.5 -right-0.5 grid min-w-4 place-items-center rounded-full bg-gold px-1 text-[9px] font-bold text-ink">{cart > 9 ? "9+" : cart}</span>}
@@ -78,9 +84,21 @@ async function SignedIn({ user }: { user: NonNullable<Awaited<ReturnType<typeof 
               {ROLE_LABEL[user.role]}
               {user.store ? ` · ${user.store.name}` : ""}
             </p>
+            <div className="mt-2">
+              <XpBar xp={user.xp} compact />
+              <p className="mt-1 text-[10px] text-white/45 tabular-nums">Nivel {user.level} · {user.xp.toLocaleString("es-MX")} XP</p>
+            </div>
           </div>
           <Link href="/perfil" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
             <User className="size-4 text-white/50" /> Mi perfil
+          </Link>
+          {user.handle && (
+            <Link href={`/@${user.handle}`} className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+              <FolderOpen className="size-4 text-white/50" /> Mi carpeta pública
+            </Link>
+          )}
+          <Link href="/perfil/ajustes" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
+            <Settings className="size-4 text-white/50" /> Ajustes y WhatsApp
           </Link>
           <Link href="/subastas" className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-white/[0.05]">
             <Hammer className="size-4 text-white/50" /> Subastas

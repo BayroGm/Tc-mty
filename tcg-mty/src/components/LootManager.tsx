@@ -20,6 +20,7 @@ type LootEventView = {
   startsAt: string;
   endsAt: string;
   maxItemsPerUser: number;
+  earlyAccessSeconds: number;
   items: EventItem[];
   claims: EventClaim[];
 };
@@ -57,6 +58,7 @@ function EventForm({ storeSlug, event, onDone }: { storeSlug: string | null; eve
   const [startsAt, setStartsAt] = useState(event ? toLocalInput(event.startsAt) : "");
   const [endsAt, setEndsAt] = useState(event ? toLocalInput(event.endsAt) : "");
   const [max, setMax] = useState(String(event?.maxItemsPerUser ?? 1));
+  const [early, setEarly] = useState(String(event?.earlyAccessSeconds ?? 60));
 
   return (
     <form
@@ -71,6 +73,7 @@ function EventForm({ storeSlug, event, onDone }: { storeSlug: string | null; eve
               startsAt: startsAt ? new Date(startsAt).toISOString() : "",
               endsAt: endsAt ? new Date(endsAt).toISOString() : "",
               maxItemsPerUser: Number(max),
+              earlyAccessSeconds: Number(early),
             }),
           () => {
             if (!event) {
@@ -101,6 +104,11 @@ function EventForm({ storeSlug, event, onDone }: { storeSlug: string | null; eve
       <label className="text-xs text-white/55">
         Máximo de piezas por persona
         <input type="number" min={1} max={10} required value={max} onChange={(e) => setMax(e.target.value)} className={`${input} mt-1`} />
+      </label>
+      <label className="text-xs text-white/55">
+        Acceso anticipado VIP (segundos)
+        <input type="number" min={0} max={600} step={15} required value={early} onChange={(e) => setEarly(e.target.value)} className={`${input} mt-1`} />
+        <span className="mt-1 block text-[10px] text-white/40">Loot Hunters, MTY Legends y nivel 5+ pueden reclamar antes. 0 lo desactiva.</span>
       </label>
       <label className="text-xs text-white/55">
         Imagen para WhatsApp (https, opcional)
@@ -182,7 +190,7 @@ function EventCard({ storeSlug, event, inventory, shareUrl }: { storeSlug: strin
             <p className="font-semibold">{event.title}</p>
           </div>
           <p className="mt-1 text-xs text-white/50">
-            {fmt.format(new Date(event.startsAt))} → {fmt.format(new Date(event.endsAt))} · máx. {event.maxItemsPerUser} por persona · {claimed}/{total} reclamadas
+            {fmt.format(new Date(event.startsAt))} → {fmt.format(new Date(event.endsAt))} · máx. {event.maxItemsPerUser} por persona{event.earlyAccessSeconds ? ` · VIP ${event.earlyAccessSeconds} s antes` : ""} · {claimed}/{total} reclamadas
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

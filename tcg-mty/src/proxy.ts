@@ -30,6 +30,7 @@ const RULES: { prefix: string; roles?: Role[]; deniedRedirect?: string }[] = [
   { prefix: "/subastas/nueva", roles: ["SELLER", "STORE_STAFF", "SUPER_ADMIN"], deniedRedirect: "/perfil?vendedor=1" },
   { prefix: "/api/cart" },
   { prefix: "/api/catalog" },
+  { prefix: "/api/me" },
 ];
 
 export default auth((req) => {
@@ -68,6 +69,7 @@ export const config = {
     "/api/trades/:path*",
     "/watchlist/:path*",
     "/api/price-watch/:path*",
+    "/api/me/:path*",
     "/comprar/:path*",
     "/api/listings/:path*",
     "/subastas/nueva",

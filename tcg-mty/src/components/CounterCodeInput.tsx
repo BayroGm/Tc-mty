@@ -1,10 +1,16 @@
 "use client";
 
-import { Camera, CameraOff, Loader2, ScanLine, Search } from "lucide-react";
-import { useQrScanner } from "@/components/useQrScanner";
+import { Loader2, ScanLine, Search } from "lucide-react";
+import { QrCameraScanner } from "@/components/qr/QrCameraScanner";
 import { Panel, btn, input } from "@/components/ui";
 
-/** Code field + optional camera scanner shared by the counter tabs. */
+/** Ticket QRs encode `TCGMTY:DEPOSIT|PICKUP:<code>`; the counter only needs the code itself. */
+export function counterCodeFromScan(raw: string) {
+  const value = raw.trim().toUpperCase();
+  return value.match(/^TCGMTY:(?:DEPOSIT|PICKUP):(.+)$/)?.[1] ?? value;
+}
+
+/** Code field + camera scanner shared by the counter tabs (pedidos, bounties, intercambios). */
 export function CounterCodeInput({
   code,
   onCode,
@@ -18,10 +24,6 @@ export function CounterCodeInput({
   pending: boolean;
   placeholder: string;
 }) {
-  const { videoRef, scanning, supported, error, start, stop } = useQrScanner((value) => {
-    onCode(value);
-    onSubmit(value);
-  });
   return (
     <Panel className="p-4 sm:p-5">
       <form
@@ -39,19 +41,16 @@ export function CounterCodeInput({
           {pending ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
           <span className="hidden sm:inline">Buscar</span>
         </button>
-        {supported && (
-          <button type="button" onClick={scanning ? stop : start} className={btn.secondary} aria-label="Escanear QR">
-            {scanning ? <CameraOff className="size-4" /> : <Camera className="size-4" />}
-          </button>
-        )}
       </form>
-      {scanning && (
-        <div className="relative mt-4 overflow-hidden rounded-xl bg-black">
-          <video ref={videoRef} className="aspect-video w-full object-cover" muted playsInline />
-          <div className="pointer-events-none absolute inset-0 m-auto size-40 rounded-2xl border-2 border-gold/80" />
-        </div>
-      )}
-      {error && <p className="mt-2 text-sm text-rose-300">{error}</p>}
+      <QrCameraScanner
+        className="mt-3"
+        label="Escanear con cámara"
+        onResult={(raw) => {
+          const value = counterCodeFromScan(raw);
+          onCode(value);
+          onSubmit(value);
+        }}
+      />
     </Panel>
   );
 }

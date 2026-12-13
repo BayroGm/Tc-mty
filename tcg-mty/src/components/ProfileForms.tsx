@@ -21,7 +21,7 @@ export function ProfileForm({
   initial,
   regimes,
 }: {
-  initial: { name: string; phone: string; notifyWhatsApp: boolean; rfc: string; taxRegime: string; legalName: string };
+  initial: { name: string; rfc: string; taxRegime: string; legalName: string };
   regimes: Record<string, string>;
 }) {
   const [values, setValues] = useState(initial);
@@ -42,16 +42,6 @@ export function ProfileForm({
         <span className="mb-1 block text-[11px] text-white/50">Nombre visible</span>
         <input value={values.name} onChange={(e) => set("name", e.target.value)} className={input} maxLength={60} />
       </label>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block">
-          <span className="mb-1 block text-[11px] text-white/50">Celular (10 dígitos)</span>
-          <input value={values.phone} onChange={(e) => set("phone", e.target.value.replace(/[^\d]/g, "").slice(0, 10))} inputMode="tel" className={input} />
-        </label>
-        <label className="flex items-end gap-2 pb-2.5 text-sm">
-          <input type="checkbox" checked={values.notifyWhatsApp} disabled={values.phone.length !== 10} onChange={(e) => set("notifyWhatsApp", e.target.checked)} className="size-4 accent-amber-400" />
-          Avisos por WhatsApp
-        </label>
-      </div>
       <div className="border-t border-line pt-3">
         <p className="mb-2 text-[11px] font-semibold tracking-wider text-white/40 uppercase">Datos fiscales (opcional, recomendado para vendedores)</p>
         <div className="grid gap-3 sm:grid-cols-2">

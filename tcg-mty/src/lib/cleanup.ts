@@ -10,6 +10,7 @@ import { processDueAuctions } from "@/lib/auctions";
 import { endDueLootEvents, expireLootPickups, releaseExpiredLootClaims } from "@/lib/loot";
 import { processBounties } from "@/lib/bounties";
 import { processTrades } from "@/lib/trades";
+import { grantXp } from "@/lib/xp";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 
 export type CleanupSummary = {
@@ -128,6 +129,7 @@ export async function runCleanup(trigger: "cron" | "admin", now = new Date()): P
         });
         if (!done) continue;
         summary.autoReleasedOrders.push(order.code);
+        await grantXp([{ userId: order.sellerId, event: "SALE_COMPLETED", orderId: order.id }]);
         outbox.push(
           {
             userId: order.sellerId,

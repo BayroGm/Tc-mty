@@ -6,6 +6,8 @@ import { openCheckout, releaseCheckout, reserveListing, restockListing } from "@
 import { acquireLock, clearFlag, hasFlag, releaseLock, setFlag } from "@/lib/redis";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 import { formatMXN } from "@/lib/config";
+import { lootEarlyAccessFor } from "@/lib/xp";
+import { BADGE_RULES, LOOT_EARLY_ACCESS_LEVEL } from "@/lib/xp-rules";
 
 export const LOOT_PAYMENT_WINDOW_MS = 10 * 60_000;
 export const LOOT_MAX_ITEMS_PER_USER = 10;
@@ -49,7 +51,17 @@ function cleanImage(url: string | undefined | null) {
   }
 }
 
-export type LootEventInput = { title: string; description?: string; imageUrl?: string; startsAt: string; endsAt: string; maxItemsPerUser: number };
+export const LOOT_MAX_EARLY_ACCESS_SECONDS = 600;
+
+export type LootEventInput = {
+  title: string;
+  description?: string;
+  imageUrl?: string;
+  startsAt: string;
+  endsAt: string;
+  maxItemsPerUser: number;
+  earlyAccessSeconds?: number;
+};
 
 function normalizeEvent(input: LootEventInput) {
   const title = input.title?.trim().slice(0, 90);
@@ -59,7 +71,17 @@ function normalizeEvent(input: LootEventInput) {
   validateWindow(startsAt, endsAt);
   const max = Math.floor(Number(input.maxItemsPerUser));
   if (!(max >= 1 && max <= LOOT_MAX_ITEMS_PER_USER)) throw new LootError(`El límite por usuario debe estar entre 1 y ${LOOT_MAX_ITEMS_PER_USER}.`);
-  return { title, description: input.description?.trim().slice(0, 600) || null, imageUrl: cleanImage(input.imageUrl), startsAt, endsAt, maxItemsPerUser: max };
+  const early = input.earlyAccessSeconds === undefined ? 60 : Math.floor(Number(input.earlyAccessSeconds));
+  if (!(early >= 0 && early <= LOOT_MAX_EARLY_ACCESS_SECONDS)) throw new LootError(`El acceso anticipado VIP debe estar entre 0 y ${LOOT_MAX_EARLY_ACCESS_SECONDS} segundos.`);
+  return {
+    title,
+    description: input.description?.trim().slice(0, 600) || null,
+    imageUrl: cleanImage(input.imageUrl),
+    startsAt,
+    endsAt,
+    maxItemsPerUser: max,
+    earlyAccessSeconds: early,
+  };
 }
 
 async function managedEvent(store: ManagedStore, eventId: string) {
@@ -160,10 +182,15 @@ export async function cancelLootEvent(store: ManagedStore, eventId: string) {
   await returnLeftovers(event.id, now);
 }
 
-/** When a user may press "Reclamar". earlyAccessSeconds is reserved for the Phase 5 VIP tier. */
-export function claimOpensAt(event: { startsAt: Date }) {
-  return event.startsAt;
+/**
+ * When a user may press "Reclamar". VIPs (LOOT_HUNTER / MTY_LEGEND badge or level ≥ 5) get
+ * earlyAccessSeconds before startsAt; everyone else waits for startsAt.
+ */
+export function claimOpensAt(event: { startsAt: Date; earlyAccessSeconds: number }, earlyAccess = false) {
+  return earlyAccess && event.earlyAccessSeconds > 0 ? new Date(event.startsAt.getTime() - event.earlyAccessSeconds * 1000) : event.startsAt;
 }
+
+export const LOOT_EARLY_ACCESS_RULE = `Insignia Loot Hunter (${BADGE_RULES.LOOT_HUNTER_PICKUPS} drops recogidos), MTY Legend o nivel ${LOOT_EARLY_ACCESS_LEVEL}+`;
 
 export type ClaimResult = { claimId: string; checkoutId: string; expiresAt: string; priceCents: number; cardName: string };
 
@@ -180,7 +207,16 @@ export async function claimLootItem(actor: Actor, itemId: string, retried = fals
   const { event } = item;
   const now = new Date();
   if (event.status !== "ACTIVE") throw new LootError("Este drop no está activo.");
-  if (claimOpensAt(event) > now) throw new LootError("El drop aún no abre. ¡Espera a que el contador llegue a cero!", 409);
+  const earlyAccess = event.startsAt > now ? await lootEarlyAccessFor(actor.id) : false;
+  if (claimOpensAt(event, earlyAccess) > now) {
+    const inVipWindow = claimOpensAt(event, true) <= now;
+    throw new LootError(
+      inVipWindow
+        ? `Ahora solo pueden reclamar quienes tienen acceso anticipado VIP (${LOOT_EARLY_ACCESS_RULE}). Abre para todos cuando el contador llegue a cero.`
+        : "El drop aún no abre. ¡Espera a que el contador llegue a cero!",
+      409,
+    );
+  }
   if (event.endsAt <= now || item.returnedAt) throw new LootError("El drop ya cerró.");
   if (actor.id === event.store.accountUserId || (actor.role === "STORE_STAFF" && actor.storeId === event.storeId)) {
     throw new LootError("El staff de la tienda no puede reclamar su propio drop.");
@@ -331,7 +367,8 @@ export async function lootRoom(storeSlug: string, viewerId: string | null) {
     orderBy: { startsAt: "asc" },
     include: { items: { include: { catalog: true, listing: true }, orderBy: { sortOrder: "asc" } } },
   });
-  if (event && event.startsAt <= now) {
+  const earlyAccess = event ? await lootEarlyAccessFor(viewerId) : false;
+  if (event && claimOpensAt(event, true) <= now) {
     await releaseExpiredLootClaims(now, { eventId: event.id });
     event = await db.lootEvent.findUniqueOrThrow({ where: { id: event.id }, include: { items: { include: { catalog: true, listing: true }, orderBy: { sortOrder: "asc" } } } });
   }
@@ -350,6 +387,8 @@ export async function lootRoom(storeSlug: string, viewerId: string | null) {
     serverNow: now.toISOString(),
     store: { id: store.id, slug: store.slug, name: store.name, address: store.address, hours: store.hours, accent: store.accent, zone: store.zone },
     lastEvent: last ? { title: last.title, endsAt: last.endsAt.toISOString() } : null,
+    earlyAccess,
+    earlyAccessRule: LOOT_EARLY_ACCESS_RULE,
     event: event
       ? {
           id: event.id,
@@ -357,7 +396,9 @@ export async function lootRoom(storeSlug: string, viewerId: string | null) {
           description: event.description,
           imageUrl: event.imageUrl ?? event.items[0]?.catalog.imageUrl ?? null,
           startsAt: event.startsAt.toISOString(),
-          opensAt: claimOpensAt(event).toISOString(),
+          opensAt: claimOpensAt(event, earlyAccess).toISOString(),
+          publicOpensAt: event.startsAt.toISOString(),
+          earlyAccessSeconds: event.earlyAccessSeconds,
           endsAt: event.endsAt.toISOString(),
           maxItemsPerUser: event.maxItemsPerUser,
           items: event.items.map((i) => ({

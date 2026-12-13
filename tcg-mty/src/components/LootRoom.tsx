@@ -3,7 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Clock, Loader2, Lock, QrCode, Sparkles, Wallet, Zap } from "lucide-react";
+import { Clock, Crown, Loader2, Lock, QrCode, Sparkles, Wallet, Zap } from "lucide-react";
 import type { LootRoom as LootRoomData } from "@/lib/loot";
 import { payPendingCheckout } from "@/lib/checkout-actions";
 import { formatMXN } from "@/lib/config";
@@ -26,6 +26,8 @@ export function LootRoom({ room, signedIn, walletBalanceCents }: { room: LootRoo
   const isOpen = Boolean(event && now !== null && now >= opensAt && now < endsAt);
   const beforeOpen = Boolean(event && now !== null && now < opensAt);
   const reachedLimit = event ? room.myClaims.length >= event.maxItemsPerUser : false;
+  const publicOpensAt = event ? new Date(event.publicOpensAt).getTime() : 0;
+  const inVipWindow = Boolean(event && room.earlyAccess && now !== null && now >= opensAt && now < publicOpensAt);
 
   const phase = !event || now === null ? "idle" : now >= endsAt ? "closed" : now >= opensAt ? "open" : opensAt - now < 90_000 ? "soon" : "far";
 
@@ -97,6 +99,17 @@ export function LootRoom({ room, signedIn, walletBalanceCents }: { room: LootRoo
           {new Intl.DateTimeFormat("es-MX", { dateStyle: "full", timeStyle: "short", timeZone: "America/Monterrey" }).format(new Date(event.startsAt))} · máximo {event.maxItemsPerUser}{" "}
           {event.maxItemsPerUser === 1 ? "pieza" : "piezas"} por persona · 10 min para pagar
         </p>
+        {event.earlyAccessSeconds > 0 &&
+          (room.earlyAccess ? (
+            <p className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-violet-400/40 bg-violet-400/10 px-3 py-1 text-xs font-semibold text-violet-200">
+              <Crown className="size-3.5" />
+              {inVipWindow ? "Acceso anticipado VIP activo: ¡reclama antes que nadie!" : `Eres VIP: reclamas ${event.earlyAccessSeconds} s antes de la apertura pública.`}
+            </p>
+          ) : (
+            <p className="mt-3 text-[11px] text-white/45">
+              <Crown className="inline size-3 text-violet-300" /> {room.earlyAccessRule}: reclaman {event.earlyAccessSeconds} s antes.
+            </p>
+          ))}
         {feedback && <p className={`mt-3 text-sm font-medium ${feedback.ok ? "text-emerald-300" : "text-rose-300"}`}>{feedback.text}</p>}
       </Panel>
 

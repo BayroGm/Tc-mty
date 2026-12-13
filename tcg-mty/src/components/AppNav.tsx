@@ -3,7 +3,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeftRight, BellRing, BookOpenCheck, Compass, Crosshair, Gavel, Hammer, HandCoins, LayoutDashboard, Package, PlusCircle, ScanLine, Sparkles, Store, Users, Wallet } from "lucide-react";
+import { ArrowLeftRight, BellRing, BookOpenCheck, Compass, Crosshair, Gavel, Hammer, HandCoins, LayoutDashboard, Package, PlusCircle, QrCode, ScanLine, Sparkles, Store, Users, Wallet } from "lucide-react";
 
 const PRIMARY = [
   { href: "/", label: "Explorar", icon: Compass },
@@ -17,6 +17,7 @@ const DISCOVER = [
   { href: "/subastas", label: "Subastas", icon: Hammer },
   { href: "/loot", label: "Hora de Loot", icon: Sparkles },
   { href: "/bounties", label: "Se Busca", icon: Crosshair },
+  { href: "/escanear", label: "Escanear QR", icon: QrCode },
 ];
 
 const OPS = [

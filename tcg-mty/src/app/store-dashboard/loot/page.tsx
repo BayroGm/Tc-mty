@@ -66,6 +66,7 @@ async function StoreLoot({ searchParams }: PageProps<"/store-dashboard/loot">) {
           startsAt: e.startsAt.toISOString(),
           endsAt: e.endsAt.toISOString(),
           maxItemsPerUser: e.maxItemsPerUser,
+          earlyAccessSeconds: e.earlyAccessSeconds,
           items: e.items.map((i) => ({
             id: i.id,
             name: i.catalog.name,

@@ -18,6 +18,7 @@ import {
   rewardReputation,
 } from "@/lib/reputation";
 import type { CurrentUser } from "@/lib/session";
+import { grantXp, type AwardXpInput } from "@/lib/xp";
 
 type Tx = Prisma.TransactionClient;
 
@@ -344,6 +345,10 @@ export async function rejectBountyDeposit(staff: CurrentUser, bountyId: string, 
   return { ok: true as const, message: "Se avisó al cazador. Devuélvele la carta." };
 }
 
+function bountyXp(b: { id: string; hunterId: string | null }): AwardXpInput[] {
+  return b.hunterId ? [{ userId: b.hunterId, event: "BOUNTY_HUNTED", bountyId: b.id }] : [];
+}
+
 async function payHunter(
   tx: Tx,
   b: { id: string; code: string; rewardCents: number; hunterId: string | null; catalog: { name: string } },
@@ -381,6 +386,7 @@ async function payHunter(
 
 export async function confirmBountyPickup(staff: CurrentUser, bountyId: string, pin: string) {
   const outbox: NotificationInput[] = [];
+  const xp: AwardXpInput[] = [];
   const settings = await getSettings();
   const message = await db.$transaction(async (tx) => {
     const b = await staffBounty(tx, staff, bountyId);
@@ -395,6 +401,7 @@ export async function confirmBountyPickup(staff: CurrentUser, bountyId: string, 
       return "Carta entregada. La recompensa ya se había liberado al cazador por vencimiento.";
     }
     const { payout } = await payHunter(tx, b, "PICKUP_PIN", settings);
+    xp.push(...bountyXp(b), { userId: b.requesterId, event: "BOUNTY_FULFILLED", bountyId: b.id });
     if (b.hunterId) {
       outbox.push({
         userId: b.hunterId,
@@ -407,6 +414,7 @@ export async function confirmBountyPickup(staff: CurrentUser, bountyId: string, 
     return `Entrega completada. Se liberaron ${formatMXN(payout)} al cazador.`;
   });
   await notifications.notify(outbox);
+  await grantXp(xp);
   return { ok: true as const, message };
 }
 
@@ -494,6 +502,7 @@ export async function processBounties(now = new Date()) {
     try {
       const { payout } = await db.$transaction((tx) => payHunter(tx, b, "AUTO_EXPIRY", settings));
       summary.autoReleased.push(b.code);
+      await grantXp(bountyXp(b));
       if (b.hunterId) {
         outbox.push({
           userId: b.hunterId,

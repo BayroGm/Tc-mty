@@ -14,8 +14,6 @@ export type ProfileResult = { ok: boolean; message: string };
 
 export async function updateProfile(input: {
   name: string;
-  phone: string;
-  notifyWhatsApp: boolean;
   rfc: string;
   taxRegime: string;
   legalName: string;
@@ -23,8 +21,6 @@ export async function updateProfile(input: {
   const user = await getCurrentUser();
   const name = input.name.trim().slice(0, 60);
   if (name.length < 2) return { ok: false, message: "Escribe tu nombre." };
-  const phone = input.phone.replace(/[^\d+]/g, "");
-  if (phone && !/^\+?52\d{10}$|^\d{10}$/.test(phone)) return { ok: false, message: "El teléfono debe tener 10 dígitos (México)." };
   let rfc: string | null = null;
   if (input.rfc.trim()) {
     const check = validateRfc(input.rfc);
@@ -38,8 +34,6 @@ export async function updateProfile(input: {
     where: { id: user.id },
     data: {
       name,
-      phone: phone ? (phone.startsWith("+") ? phone : `+52${phone.slice(-10)}`) : null,
-      notifyWhatsApp: Boolean(phone) && input.notifyWhatsApp,
       rfc,
       taxRegime: rfc ? input.taxRegime : null,
       legalName: rfc ? input.legalName.trim().slice(0, 120) || null : null,

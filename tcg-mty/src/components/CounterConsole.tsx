@@ -1,18 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useTransition } from "react";
-import { Camera, CameraOff, CheckCircle2, KeyRound, Loader2, PackageCheck, ScanLine, Search, XCircle } from "lucide-react";
+import { useCallback, useEffect, useState, useTransition } from "react";
+import { CheckCircle2, KeyRound, Loader2, PackageCheck, XCircle } from "lucide-react";
 import { confirmDeposit, confirmPickup, lookupCounterCode } from "@/lib/actions";
 import { formatMXN } from "@/lib/config";
 import { CardImage } from "@/components/CardImage";
 import { ConditionBadge, FinishBadge, GameBadge, LanguageBadge, OrderStatusBadge } from "@/components/CardBadges";
+import { CounterCodeInput } from "@/components/CounterCodeInput";
 import { Panel, btn, input } from "@/components/ui";
 
 type Lookup = Awaited<ReturnType<typeof lookupCounterCode>>;
 type FoundOrder = Extract<Lookup, { ok: true }>;
-
-type BarcodeDetectorLike = { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> };
-type BarcodeDetectorCtor = new (opts: { formats: string[] }) => BarcodeDetectorLike;
 
 export function CounterConsole({ initialCode }: { initialCode: string }) {
   const [code, setCode] = useState(initialCode);
@@ -20,10 +18,6 @@ export function CounterConsole({ initialCode }: { initialCode: string }) {
   const [pin, setPin] = useState("");
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [pending, startTransition] = useTransition();
-  const [scanning, setScanning] = useState(false);
-  const [scanSupported, setScanSupported] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
 
   const lookup = useCallback((value: string) => {
     if (!value.trim()) return;
@@ -40,49 +34,10 @@ export function CounterConsole({ initialCode }: { initialCode: string }) {
   }, []);
 
   useEffect(() => {
-    setScanSupported(typeof window !== "undefined" && "BarcodeDetector" in window && !!navigator.mediaDevices);
-    if (initialCode) lookup(initialCode);
+    if (!initialCode) return;
+    const id = setTimeout(() => lookup(initialCode), 0);
+    return () => clearTimeout(id);
   }, [initialCode, lookup]);
-
-  const stopScan = useCallback(() => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    setScanning(false);
-  }, []);
-
-  useEffect(() => stopScan, [stopScan]);
-
-  async function startScan() {
-    const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
-    if (!Detector) return;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-      streamRef.current = stream;
-      setScanning(true);
-      const detector = new Detector({ formats: ["qr_code"] });
-      requestAnimationFrame(async function tick() {
-        const video = videoRef.current;
-        if (!streamRef.current || !video) return;
-        if (video.srcObject !== stream) {
-          video.srcObject = stream;
-          await video.play().catch(() => undefined);
-        }
-        if (video.readyState >= 2) {
-          const codes = await detector.detect(video).catch(() => []);
-          if (codes[0]?.rawValue) {
-            setCode(codes[0].rawValue);
-            stopScan();
-            lookup(codes[0].rawValue);
-            return;
-          }
-        }
-        requestAnimationFrame(tick);
-      });
-    } catch {
-      setFeedback({ ok: false, message: "No se pudo acceder a la cámara. Escribe el código manualmente." });
-      stopScan();
-    }
-  }
 
   function doDeposit() {
     if (!found) return;
@@ -109,36 +64,7 @@ export function CounterConsole({ initialCode }: { initialCode: string }) {
 
   return (
     <div className="space-y-4">
-      <Panel className="p-4 sm:p-5">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            lookup(code);
-          }}
-          className="flex gap-2"
-        >
-          <div className="relative flex-1">
-            <ScanLine className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-white/35" />
-            <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="DEP-XXXXXX o RET-XXXXXX" className={`${input} pl-10 font-mono tracking-wider`} autoFocus />
-          </div>
-          <button type="submit" disabled={pending || !code} className={btn.primary}>
-            {pending && !found ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
-            <span className="hidden sm:inline">Buscar</span>
-          </button>
-          {scanSupported && (
-            <button type="button" onClick={scanning ? stopScan : startScan} className={btn.secondary} aria-label="Escanear QR">
-              {scanning ? <CameraOff className="size-4" /> : <Camera className="size-4" />}
-            </button>
-          )}
-        </form>
-        {scanning && (
-          <div className="relative mt-4 overflow-hidden rounded-xl bg-black">
-            <video ref={videoRef} className="aspect-video w-full object-cover" muted playsInline />
-            <div className="pointer-events-none absolute inset-0 m-auto size-40 rounded-2xl border-2 border-gold/80" />
-          </div>
-        )}
-        {!scanSupported && <p className="mt-2 text-[11px] text-white/35">Tu navegador no soporta escaneo nativo de QR; escribe el código impreso bajo el QR.</p>}
-      </Panel>
+      <CounterCodeInput code={code} onCode={setCode} onSubmit={lookup} pending={pending && !found} placeholder="DEP-XXXXXX o RET-XXXXXX" />
 
       {feedback && (
         <div className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-sm ${feedback.ok ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-100" : "border-rose-400/30 bg-rose-500/10 text-rose-100"}`}>

@@ -1,6 +1,7 @@
 import "server-only";
 import { after } from "next/server";
 import { db } from "@/lib/db";
+import { deliverWhatsApp } from "@/lib/notifications/whatsapp";
 
 export type NotificationEvent =
   | "ORDER_PAID"
@@ -54,7 +55,9 @@ export type NotificationEvent =
   | "TRADE_READY"
   | "TRADE_COMPLETED"
   | "TRADE_FAILED"
-  | "PRICE_WATCH_HIT";
+  | "PRICE_WATCH_HIT"
+  | "LEVEL_UP"
+  | "BADGE_UNLOCKED";
 
 export type NotificationInput = {
   userId: string;
@@ -65,7 +68,7 @@ export type NotificationInput = {
   data?: Record<string, string | number | boolean | null>;
 };
 
-type Recipient = { id: string; name: string | null; phone: string | null; notifyWhatsApp: boolean };
+type Recipient = { id: string; name: string | null; phone: string | null; phoneVerifiedAt: Date | null; notifyWhatsApp: boolean };
 
 export type OutgoingNotification = NotificationInput & { id: string; recipient: Recipient };
 
@@ -87,29 +90,9 @@ class ConsoleChannel implements NotificationChannel {
 
 class WhatsAppCloudChannel implements NotificationChannel {
   readonly name = "whatsapp";
-  constructor(
-    private token = process.env.WHATSAPP_TOKEN,
-    private phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID,
-    private apiVersion = process.env.WHATSAPP_API_VERSION ?? "v21.0",
-  ) {}
-
   async deliver(n: OutgoingNotification): Promise<DeliveryResult> {
-    if (!this.token || !this.phoneNumberId) return { status: "skipped", detail: "WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID no configurados" };
-    if (!n.recipient.phone || !n.recipient.notifyWhatsApp) return { status: "skipped", detail: "usuario sin WhatsApp habilitado" };
-    const appUrl = process.env.APP_URL ?? "";
-    const res = await fetch(`https://graph.facebook.com/${this.apiVersion}/${this.phoneNumberId}/messages`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        to: n.recipient.phone.replace(/\D/g, ""),
-        type: "text",
-        text: { preview_url: Boolean(appUrl && n.href), body: `*${n.title}*\n${n.body}${appUrl && n.href ? `\n${appUrl}${n.href}` : ""}` },
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) return { status: "failed", detail: `HTTP ${res.status}` };
-    return { status: "sent" };
+    const result = await deliverWhatsApp(n);
+    return { status: result.status, detail: result.messageId ? `id ${result.messageId}` : result.detail };
   }
 }
 
@@ -150,7 +133,7 @@ export class NotificationService {
           data: input.data ?? undefined,
           deliveries: { inApp: { status: "sent" } },
         },
-        include: { user: { select: { id: true, name: true, phone: true, notifyWhatsApp: true } } },
+        include: { user: { select: { id: true, name: true, phone: true, phoneVerifiedAt: true, notifyWhatsApp: true } } },
       });
       rows.push({ ...input, id: created.id, recipient: created.user });
     }

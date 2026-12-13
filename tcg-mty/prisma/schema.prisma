@@ -210,6 +210,24 @@ enum TradeStatus {
   FAILED
 }
 
+enum XpEvent {
+  ORDER_COMPLETED
+  SALE_COMPLETED
+  ON_TIME_DEPOSIT
+  TRADE_COMPLETED
+  BOUNTY_HUNTED
+  BOUNTY_FULFILLED
+  LOOT_PICKUP
+  ADMIN_ADJUSTMENT
+}
+
+enum BadgeType {
+  LOOT_HUNTER
+  VERIFIED_TRADER
+  BOUNTY_SLAYER
+  MTY_LEGEND
+}
+
 enum TradeSide {
   INITIATOR
   COUNTERPARTY
@@ -253,58 +271,65 @@ model SystemSettings {
  */
 
 model User {
-  id              String          @id @default(cuid())
-  name            String?
-  email           String?         @unique
-  emailVerified   DateTime?       @map("email_verified")
-  image           String?
-  handle          String?         @unique
-  role            Role            @default(BUYER)
-  tagline         String          @default("")
-  avatarColor     String          @default("#8b7cf6") @map("avatar_color")
-  phone           String?
-  notifyWhatsApp  Boolean         @default(false) @map("notify_whatsapp")
-  rfc             String?
-  taxRegime       String?         @map("tax_regime")
-  legalName       String?         @map("legal_name")
-  sellerSince     DateTime?       @map("seller_since")
-  termsAcceptedAt DateTime?       @map("terms_accepted_at")
-  suspendedAt     DateTime?       @map("suspended_at")
-  reputation      Int             @default(100)
-  noShowCount     Int             @default(0) @map("no_show_count")
-  createdAt       DateTime        @default(now()) @map("created_at")
-  updatedAt       DateTime        @updatedAt @map("updated_at")
-  storeId         String?         @map("store_id")
-  store           Store?          @relation("StoreStaff", fields: [storeId], references: [id])
-  accounts        Account[]
-  sessions        Session[]
-  wallet          Wallet?
-  bankAccounts    BankAccount[]
-  listings        Listing[]
-  cartItems       CartItem[]
-  checkouts       Checkout[]
-  payments        Payment[]
-  purchases       Order[]         @relation("BuyerOrders")
-  sales           Order[]         @relation("SellerOrders")
-  qrSales         QrCheckout[]    @relation("QrSeller")
-  qrBuys          QrCheckout[]    @relation("QrBuyer")
-  payoutRequests  PayoutRequest[]
-  notifications   Notification[]
-  offersMade      Offer[]         @relation("OfferBuyer")
-  offersReceived  Offer[]         @relation("OfferSeller")
-  storeAccountOf  Store?          @relation("StoreAccount")
-  auctions        Auction[]       @relation("AuctionSeller")
-  auctionsCreated Auction[]       @relation("AuctionCreator")
-  auctionsWon     Auction[]       @relation("AuctionWinner")
-  bids            Bid[]
-  bounties        Bounty[]        @relation("BountyRequester")
-  bountiesHunted  Bounty[]        @relation("BountyHunter")
-  priceWatches    PriceWatch[]
-  lootClaims      LootClaim[]
-  lootEventsMade  LootEvent[]
-  tradesStarted   Trade[]         @relation("TradeInitiator")
-  tradesReceived  Trade[]         @relation("TradeCounterparty")
-  disputesOpened  Dispute[]       @relation("DisputeOpener")
+  id                  String              @id @default(cuid())
+  name                String?
+  email               String?             @unique
+  emailVerified       DateTime?           @map("email_verified")
+  image               String?
+  handle              String?             @unique
+  role                Role                @default(BUYER)
+  tagline             String              @default("")
+  avatarColor         String              @default("#8b7cf6") @map("avatar_color")
+  phone               String?
+  notifyWhatsApp      Boolean             @default(false) @map("notify_whatsapp")
+  rfc                 String?
+  taxRegime           String?             @map("tax_regime")
+  legalName           String?             @map("legal_name")
+  sellerSince         DateTime?           @map("seller_since")
+  termsAcceptedAt     DateTime?           @map("terms_accepted_at")
+  suspendedAt         DateTime?           @map("suspended_at")
+  reputation          Int                 @default(100)
+  noShowCount         Int                 @default(0) @map("no_show_count")
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+  storeId             String?             @map("store_id")
+  store               Store?              @relation("StoreStaff", fields: [storeId], references: [id])
+  accounts            Account[]
+  sessions            Session[]
+  wallet              Wallet?
+  bankAccounts        BankAccount[]
+  listings            Listing[]
+  cartItems           CartItem[]
+  checkouts           Checkout[]
+  payments            Payment[]
+  purchases           Order[]             @relation("BuyerOrders")
+  sales               Order[]             @relation("SellerOrders")
+  qrSales             QrCheckout[]        @relation("QrSeller")
+  qrBuys              QrCheckout[]        @relation("QrBuyer")
+  payoutRequests      PayoutRequest[]
+  notifications       Notification[]
+  offersMade          Offer[]             @relation("OfferBuyer")
+  offersReceived      Offer[]             @relation("OfferSeller")
+  storeAccountOf      Store?              @relation("StoreAccount")
+  auctions            Auction[]           @relation("AuctionSeller")
+  auctionsCreated     Auction[]           @relation("AuctionCreator")
+  auctionsWon         Auction[]           @relation("AuctionWinner")
+  bids                Bid[]
+  bounties            Bounty[]            @relation("BountyRequester")
+  bountiesHunted      Bounty[]            @relation("BountyHunter")
+  priceWatches        PriceWatch[]
+  lootClaims          LootClaim[]
+  lootEventsMade      LootEvent[]
+  tradesStarted       Trade[]             @relation("TradeInitiator")
+  tradesReceived      Trade[]             @relation("TradeCounterparty")
+  disputesOpened      Dispute[]           @relation("DisputeOpener")
+  phoneVerifiedAt     DateTime?           @map("phone_verified_at")
+  xp                  Int                 @default(0)
+  level               Int                 @default(1)
+  completedDealsCount Int                 @default(0) @map("completed_deals_count")
+  xpLogs              UserXpLog[]
+  badges              UserBadge[]
+  phoneVerifications  PhoneVerification[]
 
   @@map("users")
 }
@@ -654,6 +679,7 @@ model Order {
   pickedUpAt       DateTime?      @map("picked_up_at")
   transactions     Transaction[]
   disputes         Dispute[]
+  xpLogs           UserXpLog[]
 
   @@index([status])
   @@index([buyerId])
@@ -933,6 +959,7 @@ model Bounty {
   createdAt          DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
   transactions       Transaction[]
+  xpLogs             UserXpLog[]
 
   @@index([status, expiresAt])
   @@index([status, depositDueAt])
@@ -986,6 +1013,7 @@ model Trade {
   revisions                 TradeRevision[]
   lockedListings            Listing[]       @relation("TradeLock")
   transactions              Transaction[]
+  xpLogs                    UserXpLog[]
 
   @@index([initiatorId, status])
   @@index([counterpartyId, status])
@@ -1119,4 +1147,60 @@ model CronRun {
   error      String?
 
   @@map("cron_runs")
+}
+
+/// Audit trail of every XP grant. sourceKey makes each grant idempotent per user.
+model UserXpLog {
+  id           String    @id @default(cuid())
+  userId       String    @map("user_id")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event        XpEvent
+  points       Int
+  sourceKey    String    @map("source_key")
+  orderId      String?   @map("order_id")
+  order        Order?    @relation(fields: [orderId], references: [id])
+  tradeId      String?   @map("trade_id")
+  trade        Trade?    @relation(fields: [tradeId], references: [id])
+  bountyId     String?   @map("bounty_id")
+  bounty       Bounty?   @relation(fields: [bountyId], references: [id])
+  note         String?
+  xpAfter      Int       @map("xp_after")
+  levelBefore  Int       @map("level_before")
+  levelAfter   Int       @map("level_after")
+  /// Set when the client has shown the level-up celebration (only relevant when levelAfter > levelBefore).
+  celebratedAt DateTime? @map("celebrated_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  @@unique([userId, sourceKey])
+  @@index([userId, createdAt])
+  @@index([userId, event])
+  @@map("user_xp_logs")
+}
+
+model UserBadge {
+  id           String    @id @default(cuid())
+  userId       String    @map("user_id")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badge        BadgeType
+  awardedAt    DateTime  @default(now()) @map("awarded_at")
+  celebratedAt DateTime? @map("celebrated_at")
+
+  @@unique([userId, badge])
+  @@map("user_badges")
+}
+
+/// One-time codes sent over WhatsApp to prove ownership of a +52 number.
+model PhoneVerification {
+  id         String    @id @default(cuid())
+  userId     String    @map("user_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phone      String
+  codeHash   String    @map("code_hash")
+  attempts   Int       @default(0)
+  expiresAt  DateTime  @map("expires_at")
+  consumedAt DateTime? @map("consumed_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@map("phone_verifications")
 }

@@ -9,6 +9,7 @@ import { getSettings, type Settings } from "@/lib/settings";
 import { notifications, type NotificationInput } from "@/lib/notifications";
 import { MIN_REPUTATION_TO_TRADE, TRADE_NO_SHOW_PENALTY, penalizeNoShow, rewardReputation } from "@/lib/reputation";
 import type { CurrentUser } from "@/lib/session";
+import { grantXp, type AwardXpInput } from "@/lib/xp";
 
 type Tx = Prisma.TransactionClient;
 
@@ -500,6 +501,10 @@ export async function rejectTradeDeposit(staff: CurrentUser, tradeId: string, si
   return { ok: true as const, message: "Se avisó al usuario. Devuélvele sus cartas." };
 }
 
+function tradeXp(trade: { id: string; initiatorId: string; counterpartyId: string }): AwardXpInput[] {
+  return [trade.initiatorId, trade.counterpartyId].map((userId) => ({ userId, event: "TRADE_COMPLETED" as const, tradeId: trade.id }));
+}
+
 async function settleTrade(tx: Tx, trade: CounterTrade, reason: "PICKUP_PIN" | "AUTO_EXPIRY") {
   const closed = await tx.trade.updateMany({ where: { id: trade.id, status: "READY_FOR_SWAP" }, data: { status: "COMPLETED", completedAt: new Date(), releaseReason: reason } });
   if (closed.count !== 1) throw new DomainError("Este intercambio ya fue cerrado.", 409);
@@ -524,6 +529,7 @@ async function settleTrade(tx: Tx, trade: CounterTrade, reason: "PICKUP_PIN" | "
  */
 export async function confirmTradePickup(staff: CurrentUser, tradeId: string, side: TradeSide, pin: string) {
   const outbox: NotificationInput[] = [];
+  const xp: AwardXpInput[] = [];
   const message = await db.$transaction(async (tx) => {
     const trade = await staffTrade(tx, staff, tradeId);
     const pickedField = side === "INITIATOR" ? "initiatorPickedUpAt" : "counterpartyPickedUpAt";
@@ -547,6 +553,7 @@ export async function confirmTradePickup(staff: CurrentUser, tradeId: string, si
     const otherPicked = side === "INITIATOR" ? trade.counterpartyPickedUpAt : trade.initiatorPickedUpAt;
     if (trade.status === "READY_FOR_SWAP" && otherPicked) {
       const flow = await settleTrade(tx, trade, "PICKUP_PIN");
+      xp.push(...tradeXp(trade));
       for (const uid of [trade.initiatorId, trade.counterpartyId]) {
         outbox.push({
           userId: uid,
@@ -561,6 +568,7 @@ export async function confirmTradePickup(staff: CurrentUser, tradeId: string, si
     return "Lote entregado. Falta que la otra parte recoja el suyo.";
   });
   await notifications.notify(outbox);
+  await grantXp(xp);
   return { ok: true as const, message };
 }
 
@@ -649,6 +657,7 @@ export async function processTrades(now = new Date()) {
     try {
       const flow = await db.$transaction((tx) => settleTrade(tx, t, "AUTO_EXPIRY"));
       summary.autoCompleted.push(t.code);
+      await grantXp(tradeXp(t));
       for (const uid of [t.initiatorId, t.counterpartyId]) {
         outbox.push({
           userId: uid,
@@ -727,5 +736,6 @@ export async function tradeableListings(userId: string) {
     language: l.language,
     priceCents: l.priceCents,
     available: l.quantity,
+    preferredStoreId: l.preferredStoreId,
   }));
 }

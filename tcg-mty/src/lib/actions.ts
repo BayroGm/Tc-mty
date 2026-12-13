@@ -13,6 +13,7 @@ import { withholdingFor } from "@/lib/tax";
 import { addDisputeEvidence, openOrderDispute, sanitizeEvidence } from "@/lib/disputes";
 import { feeFor, formatMXN } from "@/lib/config";
 import { binderCode, orderCode, parseScannedCode } from "@/lib/codes";
+import { grantXp, type AwardXpInput } from "@/lib/xp";
 
 export type ActionResult = { ok: boolean; message: string; orderId?: string };
 
@@ -112,8 +113,10 @@ export async function confirmDeposit(orderId: string): Promise<ActionResult> {
   if (!order) return { ok: false, message: "Pedido no encontrado." };
   if (user.role === "STORE_STAFF" && order.storeId !== user.storeId) return { ok: false, message: "Este pedido pertenece a otra tienda." };
   if (order.status === "DISPUTED") return { ok: false, message: "Este pedido está en disputa: no recibas la carta hasta que administración lo resuelva." };
-  const claimed = await db.order.updateMany({ where: { id: order.id, status: "ESCROW_HELD" }, data: { status: "READY_FOR_PICKUP", depositedAt: new Date() } });
+  const depositedAt = new Date();
+  const claimed = await db.order.updateMany({ where: { id: order.id, status: "ESCROW_HELD" }, data: { status: "READY_FOR_PICKUP", depositedAt } });
   if (claimed.count !== 1) return { ok: false, message: "Este pedido ya no está esperando depósito." };
+  if (order.depositDueAt && depositedAt <= order.depositDueAt) await grantXp([{ userId: order.sellerId, event: "ON_TIME_DEPOSIT", orderId: order.id }]);
   await notifications.notify([
     {
       userId: order.buyerId,
@@ -133,6 +136,7 @@ export async function confirmPickup(orderId: string, pin: string): Promise<Actio
   if (error) return { ok: false, message: error };
   const settings = await getSettings();
   const outbox: NotificationInput[] = [];
+  const xp: AwardXpInput[] = [];
   try {
     const message = await db.$transaction(async (tx) => {
       const order = await tx.order.findUnique({ where: { id: orderId }, include: { listing: { include: { catalog: true } }, seller: true } });
@@ -146,6 +150,7 @@ export async function confirmPickup(orderId: string, pin: string): Promise<Actio
 
       if (order.status === "COMPLETED" && order.releaseReason === "AUTO_EXPIRY") {
         await tx.order.update({ where: { id: order.id }, data: { pickedUpAt: new Date() } });
+        xp.push({ userId: order.buyerId, event: "ORDER_COMPLETED", orderId: order.id });
         return "Carta entregada. El pago ya se había liberado al vendedor por vencimiento.";
       }
       if (order.status !== "READY_FOR_PICKUP") throw new LedgerError("Este pedido ya fue cerrado.");
@@ -156,6 +161,8 @@ export async function confirmPickup(orderId: string, pin: string): Promise<Actio
         data: { status: "COMPLETED", releaseReason: "PICKUP_PIN", completedAt: new Date(), pickedUpAt: new Date(), taxWithheldCents: tax.totalCents },
       });
       if (claimed.count !== 1) throw new LedgerError("Este pedido ya fue cerrado.");
+      xp.push({ userId: order.buyerId, event: "ORDER_COMPLETED", orderId: order.id }, { userId: order.sellerId, event: "SALE_COMPLETED", orderId: order.id });
+      if (order.pickupDeadlineAt) xp.push({ userId: order.buyerId, event: "LOOT_PICKUP", orderId: order.id });
       const payout = order.amountCents - order.feeCents - tax.totalCents;
       await postLedgerEntryForUser(tx, order.sellerId, {
         amountCents: payout,
@@ -175,6 +182,7 @@ export async function confirmPickup(orderId: string, pin: string): Promise<Actio
       return "Entrega completada. Se liberaron fondos al vendedor.";
     });
     await notifications.notify(outbox);
+    await grantXp(xp);
     refresh();
     return { ok: true, message };
   } catch (error) {
@@ -321,6 +329,7 @@ async function settleQrCheckout(code: string, buyer: { id: string; name: string 
 
     let feeTotal = 0;
     let taxTotal = 0;
+    const orderIds: string[] = [];
     for (const item of checkout.items) {
       const remaining = item.listing.quantity - 1;
       await tx.listing.update({ where: { id: item.listingId }, data: { quantity: remaining, status: remaining === 0 ? "SOLD" : "ACTIVE", lockedByCheckoutId: null } });
@@ -328,7 +337,7 @@ async function settleQrCheckout(code: string, buyer: { id: string; name: string 
       const tax = mode === "RELEASE" ? withholdingFor(item.priceCents, checkout.seller, settings).totalCents : 0;
       feeTotal += fee;
       taxTotal += tax;
-      await tx.order.create({
+      const created = await tx.order.create({
         data: {
           code: orderCode(),
           channel: "IN_PERSON",
@@ -346,6 +355,7 @@ async function settleQrCheckout(code: string, buyer: { id: string; name: string 
           pickedUpAt: now,
         },
       });
+      orderIds.push(created.id);
     }
     await tx.qrCheckout.update({ where: { id: checkout.id }, data: { feeCents: feeTotal } });
     await postLedgerEntryForUser(tx, buyer.id, {
@@ -365,7 +375,7 @@ async function settleQrCheckout(code: string, buyer: { id: string; name: string 
           amountCents: checkout.subtotalCents,
         },
       });
-      return { sellerId: checkout.sellerId, payout: 0, count: checkout.items.length, disputeId: created.id, subtotal: checkout.subtotalCents };
+      return { sellerId: checkout.sellerId, payout: 0, count: checkout.items.length, disputeId: created.id, subtotal: checkout.subtotalCents, orderIds };
     }
 
     const payout = checkout.subtotalCents - feeTotal - taxTotal;
@@ -376,7 +386,7 @@ async function settleQrCheckout(code: string, buyer: { id: string; name: string 
       qrCheckoutId: checkout.id,
       taxWithheldCents: taxTotal,
     });
-    return { sellerId: checkout.sellerId, payout, count: checkout.items.length, disputeId: null as string | null, subtotal: checkout.subtotalCents };
+    return { sellerId: checkout.sellerId, payout, count: checkout.items.length, disputeId: null as string | null, subtotal: checkout.subtotalCents, orderIds };
   });
 }
 
@@ -387,6 +397,12 @@ export async function payQrCheckout(code: string, checks: CardVerification[]): P
     assertChecklistComplete(checkout, checks);
     if (discrepancies(checks).length > 0) throw new LedgerError("Marcaste discrepancias: cancela el QR o abre una disputa.");
     const result = await settleQrCheckout(code, user, "RELEASE");
+    await grantXp(
+      result.orderIds.flatMap((orderId) => [
+        { userId: user.id, event: "ORDER_COMPLETED" as const, orderId },
+        { userId: result.sellerId, event: "SALE_COMPLETED" as const, orderId },
+      ]),
+    );
     await notifications.notify([
       {
         userId: result.sellerId,
